@@ -7,6 +7,7 @@ import Foundation
 @MainActor
 public final class TerminalFocusMonitor {
     public var onShouldHide: (() -> Void)?
+    public var enabledTerminalBundleIDs: Set<String> = CursorLocator.defaultSupportedTerminals
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var axObserver: AXObserver?
@@ -63,7 +64,7 @@ public final class TerminalFocusMonitor {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                if bundleID.map({ !CursorLocator.defaultSupportedTerminals.contains($0) }) ?? true {
+                if bundleID.map({ !self.enabledTerminalBundleIDs.contains($0) }) ?? true {
                     self.onShouldHide?()
                 }
             }
@@ -96,7 +97,7 @@ public final class TerminalFocusMonitor {
     }
 
     private func updateAXObserver(pid: pid_t?, bundleID: String?) {
-        guard let pid, let bundleID, CursorLocator.defaultSupportedTerminals.contains(bundleID) else {
+        guard let pid, let bundleID, enabledTerminalBundleIDs.contains(bundleID) else {
             tearDownAXObserver()
             return
         }

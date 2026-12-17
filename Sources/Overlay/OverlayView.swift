@@ -99,13 +99,13 @@ private struct SuggestionRowView: View {
                     matchedRanges: suggestion.matchedRanges,
                     primaryColor: Color(hex: theme.colors.primaryText),
                     highlightColor: Color(hex: theme.colors.matchHighlight),
-                    fontSize: CGFloat(theme.typography.fontSize)
+                    font: theme.monoFont(size: CGFloat(theme.typography.fontSize))
                 )
                 .lineLimit(1)
 
                 if let expectedArgs = suggestion.expectedArgs, !expectedArgs.isEmpty {
                     Text(expectedArgs)
-                        .font(.system(size: CGFloat(theme.typography.secondaryFontSize), design: .monospaced))
+                        .font(theme.monoFont(size: CGFloat(theme.typography.secondaryFontSize)))
                         .foregroundStyle(Color(hex: theme.colors.secondaryText))
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -139,11 +139,11 @@ private struct HighlightedLabel: View {
     let matchedRanges: [Range<Int>]
     let primaryColor: Color
     let highlightColor: Color
-    let fontSize: CGFloat
+    let font: Font
 
     var body: some View {
         Text(buildAttributedString())
-            .font(.system(size: fontSize, design: .monospaced))
+            .font(font)
     }
 
     private func buildAttributedString() -> AttributedString {

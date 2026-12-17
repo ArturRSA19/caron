@@ -11,6 +11,7 @@ public final class OverlayController {
 
     public private(set) var isVisible: Bool = false
     public private(set) var activeSessionId: String?
+    public var wrapAroundNavigation: Bool = true
 
     /// Invoked when the user clicks a suggestion row with the mouse.
     public var onClickSuggestion: ((Suggestion, String) -> Void)?
@@ -83,7 +84,9 @@ public final class OverlayController {
         guard isVisible, !viewModel.suggestions.isEmpty else { return }
         if viewModel.selectedIndex > 0 {
             viewModel.selectedIndex -= 1
-        } else {
+        } else if viewModel.selectedIndex < 0 {
+            viewModel.selectedIndex = viewModel.suggestions.count - 1
+        } else if wrapAroundNavigation {
             viewModel.selectedIndex = viewModel.suggestions.count - 1
         }
         viewModel.hasUserNavigated = true
@@ -93,7 +96,7 @@ public final class OverlayController {
         guard isVisible, !viewModel.suggestions.isEmpty else { return }
         if viewModel.selectedIndex + 1 < viewModel.suggestions.count {
             viewModel.selectedIndex += 1
-        } else {
+        } else if wrapAroundNavigation {
             viewModel.selectedIndex = 0
         }
         viewModel.hasUserNavigated = true

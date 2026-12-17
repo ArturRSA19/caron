@@ -2,16 +2,16 @@ import AppKit
 import SwiftUI
 
 public struct ThemeColors: Codable, Sendable, Equatable {
-    public let background: String
-    public let footerBackground: String
-    public let selection: String
-    public let selectionBorder: String
-    public let primaryText: String
-    public let secondaryText: String
-    public let descriptionText: String
-    public let border: String
-    public let accent: String
-    public let matchHighlight: String
+    public var background: String
+    public var footerBackground: String
+    public var selection: String
+    public var selectionBorder: String
+    public var primaryText: String
+    public var secondaryText: String
+    public var descriptionText: String
+    public var border: String
+    public var accent: String
+    public var matchHighlight: String
 
     public init(
         background: String,
@@ -39,10 +39,10 @@ public struct ThemeColors: Codable, Sendable, Equatable {
 }
 
 public struct ThemeTypography: Codable, Sendable, Equatable {
-    public let fontFamily: String
-    public let fontSize: Double
-    public let secondaryFontSize: Double
-    public let descriptionFontSize: Double
+    public var fontFamily: String
+    public var fontSize: Double
+    public var secondaryFontSize: Double
+    public var descriptionFontSize: Double
 
     public init(
         fontFamily: String = "SF Mono",
@@ -58,11 +58,11 @@ public struct ThemeTypography: Codable, Sendable, Equatable {
 }
 
 public struct ThemeMetrics: Codable, Sendable, Equatable {
-    public let cornerRadius: Double
-    public let width: Double
-    public let rowHeight: Double
-    public let maxVisibleItems: Int
-    public let opacity: Double
+    public var cornerRadius: Double
+    public var width: Double
+    public var rowHeight: Double
+    public var maxVisibleItems: Int
+    public var opacity: Double
 
     public init(
         cornerRadius: Double = 10,
@@ -80,13 +80,13 @@ public struct ThemeMetrics: Codable, Sendable, Equatable {
 }
 
 public struct CaronTheme: Codable, Sendable, Equatable, Identifiable {
-    public let id: String
-    public let name: String
-    public let appearance: String // "light" or "dark"
-    public let blurMaterial: String // "popover", "hudWindow", "menu", "sidebar"
-    public let colors: ThemeColors
-    public let typography: ThemeTypography
-    public let metrics: ThemeMetrics
+    public var id: String
+    public var name: String
+    public var appearance: String // "light" or "dark"
+    public var blurMaterial: String // "popover", "hudWindow", "menu", "sidebar"
+    public var colors: ThemeColors
+    public var typography: ThemeTypography
+    public var metrics: ThemeMetrics
 
     public init(
         id: String,
@@ -118,6 +118,18 @@ public struct CaronTheme: Codable, Sendable, Equatable, Identifiable {
         default: return .popover
         }
     }
+
+    /// Resolves the theme's configured font family to a SwiftUI `Font`.
+    public func monoFont(size: CGFloat) -> Font {
+        let family = typography.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        if family.isEmpty || family.caseInsensitiveCompare("SF Mono") == .orderedSame {
+            return .system(size: size, design: .monospaced)
+        }
+        if family.caseInsensitiveCompare("SF Pro") == .orderedSame || family.caseInsensitiveCompare("System") == .orderedSame {
+            return .system(size: size, design: .default)
+        }
+        return .custom(family, size: size)
+    }
 }
 
 public extension Color {
@@ -141,5 +153,25 @@ public extension Color {
             a = 1.0
         }
         self.init(.sRGB, red: r, green: g, blue: b, opacity: a)
+    }
+
+    /// Converts a SwiftUI `Color` into a `#RRGGBB` or `#RRGGBBAA` hex string in sRGB.
+    func toHexString(includeAlpha: Bool = true) -> String {
+        let nsColor = NSColor(self).usingColorSpace(.sRGB) ?? NSColor.white
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 1
+        nsColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+
+        let ri = Int(round(max(0, min(1, r)) * 255))
+        let gi = Int(round(max(0, min(1, g)) * 255))
+        let bi = Int(round(max(0, min(1, b)) * 255))
+        let ai = Int(round(max(0, min(1, a)) * 255))
+
+        if includeAlpha && ai < 255 {
+            return String(format: "#%02X%02X%02X%02X", ri, gi, bi, ai)
+        }
+        return String(format: "#%02X%02X%02X", ri, gi, bi)
     }
 }
