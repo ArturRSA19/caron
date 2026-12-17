@@ -1,0 +1,31 @@
+{
+  "id": "caron-ink",
+  "name": "Caron Ink (High Contrast)",
+  "appearance": "dark",
+  "blurMaterial": "hudWindow",
+  "colors": {
+    "background": "#000000F2",
+    "footerBackground": "#09090BF5",
+    "selection": "#FACC1533",
+    "selectionBorder": "#FACC15CC",
+    "primaryText": "#FFFFFF",
+    "secondaryText": "#E4E4E7",
+    "descriptionText": "#FAFAFA",
+    "border": "#FFFFFF80",
+    "accent": "#FACC15",
+    "matchHighlight": "#FDE047"
+  },
+  "typography": {
+    "fontFamily": "SF Mono",
+    "fontSize": 13.5,
+    "secondaryFontSize": 12.5,
+    "descriptionFontSize": 12
+  },
+  "metrics": {
+    "cornerRadius": 8,
+    "width": 440,
+    "rowHeight": 30,
+    "maxVisibleItems": 8,
+    "opacity": 1.0
+  }
+}

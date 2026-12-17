@@ -1,0 +1,31 @@
+{
+  "id": "caron-mist",
+  "name": "Caron Mist",
+  "appearance": "light",
+  "blurMaterial": "popover",
+  "colors": {
+    "background": "#FFFFFFCC",
+    "footerBackground": "#F1F5F9DE",
+    "selection": "#0284C722",
+    "selectionBorder": "#0284C75E",
+    "primaryText": "#0F172A",
+    "secondaryText": "#64748B",
+    "descriptionText": "#475569",
+    "border": "#CBD5E1A6",
+    "accent": "#0284C7",
+    "matchHighlight": "#0369A1"
+  },
+  "typography": {
+    "fontFamily": "SF Mono",
+    "fontSize": 13,
+    "secondaryFontSize": 12,
+    "descriptionFontSize": 11.5
+  },
+  "metrics": {
+    "cornerRadius": 10,
+    "width": 430,
+    "rowHeight": 28,
+    "maxVisibleItems": 8,
+    "opacity": 0.96
+  }
+}

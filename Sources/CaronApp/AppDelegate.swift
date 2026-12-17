@@ -1,0 +1,236 @@
+import AppKit
+import IPC
+import Overlay
+import Preferences
+import SwiftUI
+import Themes
+
+@MainActor
+public final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem?
+    private var coordinator: AppCoordinator?
+    private var onboardingWindow: NSWindow?
+    private var statusTitleItem: NSMenuItem?
+    private var toggleEnabledItem: NSMenuItem?
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        // Run as a menu bar utility (no Dock icon).
+        NSApp.setActivationPolicy(.accessory)
+
+        let coordinator = AppCoordinator()
+        self.coordinator = coordinator
+
+        setupStatusItem()
+
+        do {
+            try coordinator.start()
+        } catch IPCProtocolError.serverAlreadyRunning {
+            let alert = NSAlert()
+            alert.messageText = "Caron is already running"
+            alert.informativeText = "Another Caron instance is already listening on the local socket."
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Caron failed to start"
+            alert.informativeText = "Could not open local IPC socket: \(error.localizedDescription)"
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+
+        if !CursorLocator.isAccessibilityTrusted() {
+            showOnboardingWindow()
+        }
+    }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        coordinator?.stop()
+    }
+
+    // MARK: - Menu Bar UI
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.image = Self.makeMenuBarIcon()
+            button.toolTip = "Caron — Terminal Autocomplete"
+        }
+
+        let menu = NSMenu()
+
+        let statusLine = NSMenuItem(title: statusSummaryText(), action: nil, keyEquivalent: "")
+        statusLine.isEnabled = false
+        menu.addItem(statusLine)
+        self.statusTitleItem = statusLine
+
+        menu.addItem(.separator())
+
+        let toggle = NSMenuItem(title: "Enabled", action: #selector(toggleEnabled), keyEquivalent: "")
+        toggle.target = self
+        toggle.state = (coordinator?.preferencesStore.preferences.isEnabled ?? true) ? .on : .off
+        menu.addItem(toggle)
+        self.toggleEnabledItem = toggle
+
+        // Theme submenu
+        let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
+        let themeMenu = NSMenu()
+
+        let autoItem = NSMenuItem(title: "Automatic (macOS)", action: #selector(selectAutoTheme), keyEquivalent: "")
+        autoItem.target = self
+        themeMenu.addItem(autoItem)
+        themeMenu.addItem(.separator())
+
+        for theme in coordinator?.themeManager.availableThemes ?? [] {
+            let entry = NSMenuItem(title: theme.name, action: #selector(selectManualTheme(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = theme.id
+            themeMenu.addItem(entry)
+        }
+        themeMenu.delegate = self
+        themeItem.submenu = themeMenu
+        menu.addItem(themeItem)
+
+        menu.addItem(.separator())
+
+        let onboarding = NSMenuItem(title: "Setup & Accessibility...", action: #selector(openOnboarding), keyEquivalent: "")
+        onboarding.target = self
+        menu.addItem(onboarding)
+
+        let clearCache = NSMenuItem(title: "Clear Generator Cache", action: #selector(clearGeneratorCache), keyEquivalent: "")
+        clearCache.target = self
+        menu.addItem(clearCache)
+
+        menu.addItem(.separator())
+
+        let quit = NSMenuItem(title: "Quit Caron", action: #selector(quitApp), keyEquivalent: "q")
+        quit.target = self
+        menu.addItem(quit)
+
+        menu.delegate = self
+        item.menu = menu
+        self.statusItem = item
+    }
+
+    private func statusSummaryText() -> String {
+        guard let coordinator else { return "Caron" }
+        if !coordinator.preferencesStore.preferences.isEnabled {
+            return "Caron — Paused"
+        }
+        if !CursorLocator.isAccessibilityTrusted() {
+            return "Caron — Accessibility Needed"
+        }
+        return "Caron — Active (Local Only)"
+    }
+
+    @objc private func toggleEnabled() {
+        guard let coordinator else { return }
+        coordinator.preferencesStore.preferences.isEnabled.toggle()
+        coordinator.applyPreferencesToManagers()
+        toggleEnabledItem?.state = coordinator.preferencesStore.preferences.isEnabled ? .on : .off
+        statusTitleItem?.title = statusSummaryText()
+    }
+
+    @objc private func selectAutoTheme() {
+        guard let coordinator else { return }
+        coordinator.preferencesStore.preferences.themeMode = .automatic
+        coordinator.applyPreferencesToManagers()
+    }
+
+    @objc private func selectManualTheme(_ sender: NSMenuItem) {
+        guard let coordinator, let themeID = sender.representedObject as? String else { return }
+        coordinator.preferencesStore.preferences.themeMode = .manual
+        coordinator.preferencesStore.preferences.manualThemeID = themeID
+        coordinator.applyPreferencesToManagers()
+    }
+
+    @objc private func openOnboarding() {
+        showOnboardingWindow()
+    }
+
+    @objc private func clearGeneratorCache() {
+        coordinator?.completionEngine.generatorRunner.clearCache()
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+
+    private func showOnboardingWindow() {
+        if let existing = onboardingWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let view = AccessibilityOnboardingView { [weak self] in
+            self?.onboardingWindow?.close()
+            self?.onboardingWindow = nil
+            self?.coordinator?.focusMonitor.refreshObserverForFrontmostApp()
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 470),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Caron Setup"
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.onboardingWindow = window
+    }
+
+    /// Draws the original Caron menu bar template icon (`ˇ` diacritic above suggestion lines).
+    private static func makeMenuBarIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: true) { rect in
+            NSColor.labelColor.setStroke()
+            NSColor.labelColor.setFill()
+
+            // Caron chevron (ˇ)
+            let chevron = NSBezierPath()
+            chevron.move(to: NSPoint(x: 3.5, y: 3.5))
+            chevron.line(to: NSPoint(x: 9.0, y: 8.5))
+            chevron.line(to: NSPoint(x: 14.5, y: 3.5))
+            chevron.lineWidth = 2.0
+            chevron.lineCapStyle = .round
+            chevron.lineJoinStyle = .round
+            chevron.stroke()
+
+            // Suggestion bars below
+            let bar1 = NSBezierPath(roundedRect: NSRect(x: 3.2, y: 11.2, width: 11.6, height: 2.0), xRadius: 1.0, yRadius: 1.0)
+            bar1.fill()
+
+            let bar2 = NSBezierPath(roundedRect: NSRect(x: 5.0, y: 14.6, width: 8.0, height: 1.8), xRadius: 0.9, yRadius: 0.9)
+            NSColor.labelColor.withAlphaComponent(0.7).setFill()
+            bar2.fill()
+
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    public func menuWillOpen(_ menu: NSMenu) {
+        statusTitleItem?.title = statusSummaryText()
+        if let prefs = coordinator?.preferencesStore.preferences {
+            toggleEnabledItem?.state = prefs.isEnabled ? .on : .off
+            for item in menu.items {
+                if item.action == #selector(selectAutoTheme) {
+                    item.state = (prefs.themeMode == .automatic) ? .on : .off
+                } else if item.action == #selector(selectManualTheme(_:)),
+                          let id = item.representedObject as? String
+                {
+                    item.state = (prefs.themeMode == .manual && prefs.manualThemeID == id) ? .on : .off
+                }
+            }
+        }
+    }
+}

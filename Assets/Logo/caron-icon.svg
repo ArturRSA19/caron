@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1A2234"/>
+      <stop offset="55%" stop-color="#131926"/>
+      <stop offset="100%" stop-color="#0D121D"/>
+    </linearGradient>
+    <linearGradient id="caronGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5EEAD4"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="cardGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#27334A" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#1B2436" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- macOS squircle background -->
+  <rect x="36" y="36" width="440" height="440" rx="100" ry="100" fill="url(#bgGrad)" stroke="#334155" stroke-opacity="0.55" stroke-width="3"/>
+
+  <!-- Diacritic Caron (ˇ) pointing directly to the floating suggestion card below -->
+  <path d="M 164 118 L 256 196 L 348 118" fill="none" stroke="url(#caronGrad)" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Floating IDE-style suggestion panel anchored below the caron -->
+  <g filter="url(#softShadow)">
+    <rect x="116" y="232" width="280" height="176" rx="28" ry="28" fill="url(#cardGrad)" stroke="#475569" stroke-opacity="0.55" stroke-width="2.5"/>
+    <!-- Highlighted active suggestion row -->
+    <rect x="134" y="250" width="244" height="46" rx="14" ry="14" fill="#38BDF8" fill-opacity="0.24" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.5"/>
+    <circle cx="160" cy="273" r="9" fill="#5EEAD4"/>
+    <rect x="182" y="266" width="114" height="14" rx="7" fill="#F8FAFC"/>
+    <rect x="308" y="266" width="52" height="14" rx="7" fill="#94A3B8" fill-opacity="0.7"/>
+
+    <!-- Second suggestion row -->
+    <circle cx="160" cy="322" r="8" fill="#818CF8"/>
+    <rect x="182" y="315" width="144" height="14" rx="7" fill="#CBD5E1" fill-opacity="0.72"/>
+
+    <!-- Third suggestion row -->
+    <circle cx="160" cy="368" r="8" fill="#F472B6"/>
+    <rect x="182" y="361" width="96" height="14" rx="7" fill="#94A3B8" fill-opacity="0.55"/>
+  </g>
+</svg>

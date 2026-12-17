@@ -1,0 +1,31 @@
+{
+  "id": "caron-aurora",
+  "name": "Caron Aurora",
+  "appearance": "dark",
+  "blurMaterial": "hudWindow",
+  "colors": {
+    "background": "#161329DE",
+    "footerBackground": "#100D20EB",
+    "selection": "#A855F738",
+    "selectionBorder": "#2DD4BF80",
+    "primaryText": "#F5F3FF",
+    "secondaryText": "#C4B5FD",
+    "descriptionText": "#DDD6FE",
+    "border": "#7C3AED73",
+    "accent": "#2DD4BF",
+    "matchHighlight": "#F472B6"
+  },
+  "typography": {
+    "fontFamily": "SF Mono",
+    "fontSize": 13,
+    "secondaryFontSize": 12,
+    "descriptionFontSize": 11.5
+  },
+  "metrics": {
+    "cornerRadius": 12,
+    "width": 430,
+    "rowHeight": 29,
+    "maxVisibleItems": 8,
+    "opacity": 0.96
+  }
+}

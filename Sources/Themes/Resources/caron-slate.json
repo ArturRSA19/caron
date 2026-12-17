@@ -1,0 +1,31 @@
+{
+  "id": "caron-slate",
+  "name": "Caron Slate",
+  "appearance": "dark",
+  "blurMaterial": "hudWindow",
+  "colors": {
+    "background": "#131926D9",
+    "footerBackground": "#0D121DE6",
+    "selection": "#38BDF82E",
+    "selectionBorder": "#38BDF866",
+    "primaryText": "#F8FAFC",
+    "secondaryText": "#94A3B8",
+    "descriptionText": "#CBD5E1",
+    "border": "#334155A6",
+    "accent": "#38BDF8",
+    "matchHighlight": "#5EEAD4"
+  },
+  "typography": {
+    "fontFamily": "SF Mono",
+    "fontSize": 13,
+    "secondaryFontSize": 12,
+    "descriptionFontSize": 11.5
+  },
+  "metrics": {
+    "cornerRadius": 10,
+    "width": 430,
+    "rowHeight": 28,
+    "maxVisibleItems": 8,
+    "opacity": 0.96
+  }
+}

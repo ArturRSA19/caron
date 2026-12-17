@@ -1,0 +1,96 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "Caron",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: [
+        .executable(name: "CaronApp", targets: ["CaronApp"]),
+        .executable(name: "caron", targets: ["CaronCLI"]),
+        .library(name: "IPC", targets: ["IPC"]),
+        .library(name: "Parser", targets: ["Parser"]),
+        .library(name: "SpecEngine", targets: ["SpecEngine"]),
+        .library(name: "Themes", targets: ["Themes"]),
+        .library(name: "Overlay", targets: ["Overlay"]),
+        .library(name: "ShellIntegration", targets: ["ShellIntegration"]),
+        .library(name: "Preferences", targets: ["Preferences"]),
+    ],
+    targets: [
+        // MARK: - Core Modules
+        .target(
+            name: "IPC",
+            dependencies: []
+        ),
+        .target(
+            name: "Parser",
+            dependencies: []
+        ),
+        .target(
+            name: "SpecEngine",
+            dependencies: ["Parser"],
+            resources: [
+                .copy("Resources/Specs")
+            ]
+        ),
+        .target(
+            name: "Themes",
+            dependencies: [],
+            resources: [
+                .process("Resources")
+            ]
+        ),
+        .target(
+            name: "Overlay",
+            dependencies: ["SpecEngine", "Themes"]
+        ),
+        .target(
+            name: "ShellIntegration",
+            dependencies: ["IPC"],
+            resources: [
+                .copy("Resources/Shell")
+            ]
+        ),
+        .target(
+            name: "Preferences",
+            dependencies: ["Themes", "ShellIntegration", "Overlay"]
+        ),
+
+        // MARK: - Executables
+        .executableTarget(
+            name: "CaronApp",
+            dependencies: [
+                "IPC",
+                "Parser",
+                "SpecEngine",
+                "Themes",
+                "Overlay",
+                "ShellIntegration",
+                "Preferences",
+            ]
+        ),
+        .executableTarget(
+            name: "CaronCLI",
+            dependencies: [
+                "IPC",
+                "ShellIntegration",
+            ]
+        ),
+
+        // MARK: - Tests
+        .testTarget(
+            name: "ParserTests",
+            dependencies: ["Parser"]
+        ),
+        .testTarget(
+            name: "SpecEngineTests",
+            dependencies: ["SpecEngine", "Parser"]
+        ),
+        .testTarget(
+            name: "IPCIntegrationTests",
+            dependencies: ["IPC", "ShellIntegration", "Parser", "SpecEngine"]
+        ),
+    ],
+    swiftLanguageModes: [.v6]
+)

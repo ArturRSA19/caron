@@ -1,0 +1,150 @@
+import AppKit
+import ApplicationServices
+import Foundation
+
+/// Monitors terminal focus, window movement/resizing, and outside clicks so the overlay
+/// hides immediately whenever the user leaves or moves the terminal window.
+@MainActor
+public final class TerminalFocusMonitor {
+    public var onShouldHide: (() -> Void)?
+
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var axObserver: AXObserver?
+    private var observedPID: pid_t?
+    private var globalClickMonitor: Any?
+    private var frontmostTimer: Timer?
+
+    public init() {}
+
+    public func start() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+
+        let appChange = wsCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let pid = app?.processIdentifier
+            let bundleID = app?.bundleIdentifier
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.onShouldHide?()
+                self.updateAXObserver(pid: pid, bundleID: bundleID)
+            }
+        }
+
+        let appDeactivate = wsCenter.addObserver(
+            forName: NSWorkspace.didDeactivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onShouldHide?()
+            }
+        }
+
+        let spaceChange = wsCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onShouldHide?()
+            }
+        }
+
+        workspaceObservers = [appChange, appDeactivate, spaceChange]
+
+        // Safety net: some system UI (screenshot previews, Quick Look, Spotlight) takes over the
+        // screen without an app-activation notification. Poll the frontmost app cheaply.
+        frontmostTimer?.invalidate()
+        frontmostTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                if bundleID.map({ !CursorLocator.defaultSupportedTerminals.contains($0) }) ?? true {
+                    self.onShouldHide?()
+                }
+            }
+        }
+
+        if let front = NSWorkspace.shared.frontmostApplication {
+            updateAXObserver(pid: front.processIdentifier, bundleID: front.bundleIdentifier)
+        }
+    }
+
+    public func stop() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            wsCenter.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
+        frontmostTimer?.invalidate()
+        frontmostTimer = nil
+        tearDownAXObserver()
+        if let monitor = globalClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalClickMonitor = nil
+        }
+    }
+
+    public func refreshObserverForFrontmostApp() {
+        if let front = NSWorkspace.shared.frontmostApplication {
+            updateAXObserver(pid: front.processIdentifier, bundleID: front.bundleIdentifier)
+        }
+    }
+
+    private func updateAXObserver(pid: pid_t?, bundleID: String?) {
+        guard let pid, let bundleID, CursorLocator.defaultSupportedTerminals.contains(bundleID) else {
+            tearDownAXObserver()
+            return
+        }
+        guard AXIsProcessTrusted() else {
+            tearDownAXObserver()
+            return
+        }
+        if observedPID == pid && axObserver != nil {
+            return
+        }
+
+        tearDownAXObserver()
+
+        var observer: AXObserver?
+        let callback: AXObserverCallback = { _, _, _, refcon in
+            guard let refcon else { return }
+            let monitor = Unmanaged<TerminalFocusMonitor>.fromOpaque(refcon).takeUnretainedValue()
+            Task { @MainActor in
+                monitor.onShouldHide?()
+            }
+        }
+
+        let err = AXObserverCreate(pid, callback, &observer)
+        guard err == .success, let observer else { return }
+
+        let appElement = AXUIElementCreateApplication(pid)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let notifications: [String] = [
+            kAXMovedNotification,
+            kAXResizedNotification,
+            kAXFocusedWindowChangedNotification,
+            kAXMainWindowChangedNotification,
+            kAXWindowMiniaturizedNotification,
+        ]
+        for notif in notifications {
+            AXObserverAddNotification(observer, appElement, notif as CFString, refcon)
+        }
+
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        self.axObserver = observer
+        self.observedPID = pid
+    }
+
+    private func tearDownAXObserver() {
+        if let observer = axObserver {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+            axObserver = nil
+        }
+        observedPID = nil
+    }
+}
