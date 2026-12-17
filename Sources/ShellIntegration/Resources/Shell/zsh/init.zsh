@@ -23,6 +23,12 @@ else
   _CARON_SELF=""
 fi
 
+# Instant Esc: Esc closes the menu, but ↑/↓ also start with Esc, so zsh waits KEYTIMEOUT
+# (default 40 = 0.4 s) before deciding a lone Esc was pressed. zsh reads KEYTIMEOUT only when a
+# line starts, so it is lowered in precmd and the user's value is restored in preexec.
+# Opt out with CARON_KEYTIMEOUT=40 (or any value) in ~/.zshrc.
+typeset -g _CARON_USER_KEYTIMEOUT="${_CARON_USER_KEYTIMEOUT:-${KEYTIMEOUT:-40}}"
+
 typeset -g _CARON_FD=""
 typeset -g _CARON_SESSION_ID="zsh-$$-${${TTY:-tty}##*/}"
 typeset -gi _CARON_SEQ=0
@@ -246,10 +252,6 @@ _caron_open_menu() {
     bindkey -M caron-menu '^G'   _caron_key_escape
 
     _CARON_MENU_OPEN=1
-    # Esc is bound alone while ↑/↓ also start with Esc, so zsh waits KEYTIMEOUT (default 0.4 s)
-    # before treating it as Esc. Use 10 ms while the menu is open; restored on close.
-    _CARON_PREV_KEYTIMEOUT="${KEYTIMEOUT:-40}"
-    KEYTIMEOUT=1
     zle -K caron-menu 2>/dev/null
   fi
 }
@@ -257,7 +259,6 @@ _caron_open_menu() {
 _caron_close_menu() {
   if (( _CARON_MENU_OPEN == 1 )) || [[ "${KEYMAP:-}" == "caron-menu" ]]; then
     _CARON_MENU_OPEN=0
-    [[ -n "$_CARON_PREV_KEYTIMEOUT" ]] && KEYTIMEOUT="$_CARON_PREV_KEYTIMEOUT"
     zle -K "${_CARON_PREV_KEYMAP:-main}" 2>/dev/null
   fi
 }
@@ -543,6 +544,7 @@ _caron_zle_line_finish() {
 
 _caron_preexec() {
   _caron_close_menu
+  KEYTIMEOUT="$_CARON_USER_KEYTIMEOUT"
   _CARON_LAST_SENT_KEY=""
   [[ -n "$_CARON_FD" ]] || return 0
   (( _CARON_SEQ++ ))
@@ -572,6 +574,7 @@ _caron_precmd() {
     fi
   fi
   _caron_close_menu
+  KEYTIMEOUT="${CARON_KEYTIMEOUT:-1}"
   _CARON_LAST_SENT_KEY=""
   _caron_ensure_connected || return 0
   (( _CARON_SEQ++ ))
