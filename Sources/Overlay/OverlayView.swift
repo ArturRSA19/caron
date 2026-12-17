@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Observation
 import SpecEngine
 import SwiftUI
@@ -295,7 +296,12 @@ private struct OverlayFooterView: View {
 
     private var footerText: String {
         guard let suggestion else { return "↑↓ to pick a suggestion" }
-        return suggestion.description ?? defaultKindLabel(suggestion.kind)
+        let base = suggestion.description ?? defaultKindLabel(suggestion.kind)
+        if !suggestion.finderTags.isEmpty {
+            let tagList = suggestion.finderTags.prefix(3).map(\.name).joined(separator: ", ")
+            return "\(base) · \(tagList)"
+        }
+        return base
     }
 
     private func defaultKindLabel(_ kind: SuggestionKind) -> String {
@@ -339,22 +345,54 @@ private struct KeyHint: View {
 }
 
 @MainActor
-private final class FileIconCache {
-    static let shared = FileIconCache()
-    private let cache = NSCache<NSString, NSImage>()
+public final class FileIconCache {
+    public static let shared = FileIconCache()
+
+    private final class CachedIcon {
+        let image: NSImage
+        let cachedAt: TimeInterval
+        let mtimeSec: Int
+
+        init(image: NSImage, cachedAt: TimeInterval, mtimeSec: Int) {
+            self.image = image
+            self.cachedAt = cachedAt
+            self.mtimeSec = mtimeSec
+        }
+    }
+
+    private let cache = NSCache<NSString, CachedIcon>()
+    private static let ttlSeconds: TimeInterval = 5.0
 
     private init() {
         cache.countLimit = 256
     }
 
-    func icon(forFile path: String) -> NSImage {
+    public func clear() {
+        cache.removeAllObjects()
+    }
+
+    public func icon(forFile path: String) -> NSImage {
         let key = path as NSString
-        if let cached = cache.object(forKey: key) {
-            return cached
+        let now = Date().timeIntervalSince1970
+        let mtime = fileMTime(path)
+
+        if let cached = cache.object(forKey: key),
+           cached.mtimeSec == mtime,
+           (now - cached.cachedAt) < Self.ttlSeconds
+        {
+            return cached.image
         }
+
+        // Request 32x32 representation so Finder custom folder colors/icons render crisply at 2x Retina.
         let img = NSWorkspace.shared.icon(forFile: path)
-        img.size = NSSize(width: 16, height: 16)
-        cache.setObject(img, forKey: key)
+        img.size = NSSize(width: 32, height: 32)
+        cache.setObject(CachedIcon(image: img, cachedAt: now, mtimeSec: mtime), forKey: key)
         return img
+    }
+
+    private func fileMTime(_ path: String) -> Int {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return 0 }
+        return st.st_mtimespec.tv_sec
     }
 }

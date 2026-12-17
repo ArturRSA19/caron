@@ -78,6 +78,15 @@ public final class FrecencyStore: @unchecked Sendable {
         return min(150.0, log2(Double(entry.count) + 1.0) * 25.0 * recencyMultiplier)
     }
 
+    public func clear() {
+        lock.lock()
+        entries.removeAll()
+        lock.unlock()
+        if let fileURL {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
     private func persist(_ snapshot: [String: Entry]) {
         guard let fileURL else { return }
         DispatchQueue.global(qos: .utility).async {
@@ -100,6 +109,43 @@ public enum SuggestionRanker {
         public let matchedRanges: [Range<Int>]
     }
 
+    /// Curated relevance priorities for common `git` subcommands so `git ` surfaces everyday commands
+    /// (status, commit, push, pull, checkout, add...) ahead of rarely used short names like `mv`/`rm`.
+    public static let gitSubcommandPriorities: [String: Double] = [
+        "status": 96,
+        "commit": 95,
+        "push": 94,
+        "pull": 93,
+        "checkout": 92,
+        "add": 91,
+        "diff": 90,
+        "branch": 89,
+        "log": 88,
+        "switch": 87,
+        "stash": 86,
+        "merge": 85,
+        "rebase": 84,
+        "fetch": 83,
+        "clone": 82,
+        "restore": 81,
+        "reset": 80,
+        "tag": 79,
+        "cherry-pick": 78,
+        "show": 77,
+        "remote": 76,
+        "init": 75,
+        "worktree": 74,
+        "revert": 73,
+        "bisect": 72,
+        "clean": 71,
+        "grep": 68,
+        "blame": 67,
+        "config": 66,
+        "submodule": 65,
+        "rm": 56,
+        "mv": 55,
+    ]
+
     public static func rank(
         suggestions: [Suggestion],
         query: String,
@@ -108,6 +154,15 @@ public enum SuggestionRanker {
         limit: Int = 50
     ) -> [Suggestion] {
         let trimmedQuery = query
+        let effectiveQueryIsEmpty: Bool
+        if trimmedQuery.isEmpty {
+            effectiveQueryIsEmpty = true
+        } else if trimmedQuery.hasSuffix("/") {
+            effectiveQueryIsEmpty = suggestions.allSatisfy { $0.kind == .file || $0.kind == .folder }
+        } else {
+            effectiveQueryIsEmpty = false
+        }
+
         var ranked: [Suggestion] = []
         ranked.reserveCapacity(suggestions.count)
 
@@ -117,11 +172,21 @@ public enum SuggestionRanker {
                 continue
             }
 
+            let effectiveBasePriority: Double
+            if command == "git",
+               item.kind == .subcommand,
+               let curated = gitSubcommandPriorities[item.displayName]
+            {
+                effectiveBasePriority = max(item.basePriority, curated)
+            } else {
+                effectiveBasePriority = item.basePriority
+            }
+
             let freqBonus = frecency?.bonus(command: command, suggestion: item) ?? 0
 
             if trimmedQuery.isEmpty {
                 item.matchedRanges = []
-                item.score = item.basePriority * 2.0 + freqBonus
+                item.score = effectiveBasePriority * 2.0 + freqBonus
                 ranked.append(item)
                 continue
             }
@@ -139,7 +204,7 @@ public enum SuggestionRanker {
 
             if effectiveQuery.isEmpty {
                 item.matchedRanges = []
-                item.score = item.basePriority * 2.0 + freqBonus
+                item.score = effectiveBasePriority * 2.0 + freqBonus
                 ranked.append(item)
                 continue
             }
@@ -149,7 +214,7 @@ public enum SuggestionRanker {
             }
 
             item.matchedRanges = match.matchedRanges
-            item.score = match.score + item.basePriority + freqBonus
+            item.score = match.score + effectiveBasePriority + freqBonus
             ranked.append(item)
         }
 
@@ -170,7 +235,9 @@ public enum SuggestionRanker {
             if lhs.score != rhs.score {
                 return lhs.score > rhs.score
             }
-            if lhs.displayName.count != rhs.displayName.count {
+            // When nothing has been typed yet (e.g. `cd `, `ls `, `cd Documents/`, `git `),
+            // preserve pure priority + alphabetical order instead of sorting shorter names first.
+            if !effectiveQueryIsEmpty && lhs.displayName.count != rhs.displayName.count {
                 return lhs.displayName.count < rhs.displayName.count
             }
             return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending

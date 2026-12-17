@@ -72,10 +72,18 @@ public enum FileSystemSuggester {
         }
 
         let showHidden = options.showHiddenByDefault || namePrefix.hasPrefix(".")
-        var results: [Suggestion] = []
-        results.reserveCapacity(min(contents.count, maxEntries))
+        // Sort entries alphabetically before applying maxEntries so large directories never drop
+        // early-alphabet folders due to APFS enumeration order.
+        let sortedContents = contents.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
 
-        for entryURL in contents {
+        var folders: [Suggestion] = []
+        var files: [Suggestion] = []
+        folders.reserveCapacity(min(sortedContents.count, maxEntries))
+        files.reserveCapacity(min(sortedContents.count, maxEntries))
+
+        for entryURL in sortedContents {
             let name = entryURL.lastPathComponent
             if !showHidden && name.hasPrefix(".") {
                 continue
@@ -103,41 +111,61 @@ public enum FileSystemSuggester {
             let insertValue = dirPrefixDisplay + displayName
             let tags = readFinderTags(at: entryURL)
 
-            results.append(
-                Suggestion(
-                    displayName: displayName,
-                    insertValue: insertValue,
-                    expectedArgs: nil,
-                    description: isDir ? "Folder" : fileDescription(for: entryURL),
-                    kind: isDir ? .folder : .file,
-                    fileURL: entryURL,
-                    finderTags: tags,
-                    basePriority: isDir ? 58 : 52,
-                    appendSpace: !isDir,
-                    keepMenuOpenAfterInsert: isDir,
-                    isHidden: false,
-                    preserveLeadingTilde: preserveLeadingTilde
-                )
+            let suggestion = Suggestion(
+                displayName: displayName,
+                insertValue: insertValue,
+                expectedArgs: nil,
+                description: isDir ? "Folder" : fileDescription(for: entryURL),
+                kind: isDir ? .folder : .file,
+                fileURL: entryURL,
+                finderTags: tags,
+                basePriority: isDir ? 58 : 52,
+                appendSpace: !isDir,
+                keepMenuOpenAfterInsert: isDir,
+                isHidden: false,
+                preserveLeadingTilde: preserveLeadingTilde
             )
 
-            if results.count >= maxEntries {
-                break
+            if isDir {
+                folders.append(suggestion)
+            } else {
+                files.append(suggestion)
             }
         }
 
-        return results
+        // Folders always come first in alphabetical order, followed by files in alphabetical order.
+        var combined = folders
+        combined.append(contentsOf: files)
+        if combined.count > maxEntries {
+            return Array(combined.prefix(maxEntries))
+        }
+        return combined
     }
+
+    /// Top-level TCC-protected folders in `$HOME` where calling `getxattr` directly from a
+    /// background utility can trigger modal macOS permission prompts simply from listing `~/`.
+    private static let tccProtectedHomeFolders: Set<String> = [
+        "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", ".Trash",
+    ]
 
     /// Reads macOS Finder color tags from the `_kMDItemUserTags` extended attribute.
     public static func readFinderTags(at url: URL) -> [FinderTag] {
+        let standardized = url.standardizedFileURL
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL
+        if standardized.deletingLastPathComponent().path == homeURL.path,
+           tccProtectedHomeFolders.contains(standardized.lastPathComponent)
+        {
+            return []
+        }
+
         let attrName = "com.apple.metadata:_kMDItemUserTags"
         return url.withUnsafeFileSystemRepresentation { pathPtr -> [FinderTag] in
             guard let pathPtr else { return [] }
-            let length = getxattr(pathPtr, attrName, nil, 0, 0, 0)
+            let length = getxattr(pathPtr, attrName, nil, 0, 0, XATTR_NOFOLLOW)
             guard length > 0 && length < 16_384 else { return [] }
 
             var buffer = [UInt8](repeating: 0, count: length)
-            let readLen = getxattr(pathPtr, attrName, &buffer, length, 0, 0)
+            let readLen = getxattr(pathPtr, attrName, &buffer, length, 0, XATTR_NOFOLLOW)
             guard readLen > 0 else { return [] }
 
             let data = Data(buffer[0..<readLen])
