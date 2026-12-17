@@ -6,7 +6,7 @@ Caron is released under the MIT License and uses open-source completion specific
 
 ## withfig/autocomplete
 
-Completion specifications (`git`, `npm`, `cd`, `ls`, and future specs) are compiled from the open-source [`withfig/autocomplete`](https://github.com/withfig/autocomplete) repository.
+Completion specifications (`Sources/SpecEngine/Resources/Specs/caron-specs.pack` and `manifest.json`, compiled from all open-source specs in `withfig/autocomplete` excluding proprietary/example specs) are built from [`withfig/autocomplete`](https://github.com/withfig/autocomplete).
 
 ```text
 MIT License

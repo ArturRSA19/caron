@@ -6,26 +6,30 @@ public struct SpecEvaluationOutput: Sendable {
     public let suggestions: [Suggestion]
     public let fileSystemQueries: [FileSystemQueryOptions]
     public let specFound: Bool
+    public let isCommandArg: Bool
 
     public init(
         suggestions: [Suggestion],
         fileSystemQueries: [FileSystemQueryOptions],
-        specFound: Bool
+        specFound: Bool,
+        isCommandArg: Bool = false
     ) {
         self.suggestions = suggestions
         self.fileSystemQueries = fileSystemQueries
         self.specFound = specFound
+        self.isCommandArg = isCommandArg
     }
 }
 
 /// Evaluates compiled `withfig/autocomplete` JavaScript specs inside Apple JavaScriptCore.
 ///
-/// All JS execution is strictly local (no network access) and serialized on a dedicated queue
-/// for Swift 6 thread safety.
+/// Supports the full withfig spec pack (`caron-specs.pack` + loose overrides), dynamic `loadSpec`,
+/// versioned specs (`createVersionedSpec`), `generateSpec`, `filepaths`/`keyValue`/`valueList`
+/// generators, `script` + `postProcess`/`splitOn`, and `async custom` generators — 100% locally.
 public final class JSSpecRuntime: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.caron.specengine.jsc", qos: .userInteractive)
     private let generatorRunner: GeneratorRunner
-    private let specsDirectoryURLs: [URL]
+    public let packReader: SpecPackReader
 
     // Accessed exclusively on `queue`.
     private var context: JSContext?
@@ -34,14 +38,11 @@ public final class JSSpecRuntime: @unchecked Sendable {
 
     public init(
         generatorRunner: GeneratorRunner = GeneratorRunner(),
-        extraSpecDirectories: [URL] = []
+        extraSpecDirectories: [URL] = [],
+        packReader: SpecPackReader? = nil
     ) {
         self.generatorRunner = generatorRunner
-        var dirs = extraSpecDirectories
-        if let bundleSpecs = Bundle.module.url(forResource: "Specs", withExtension: nil) {
-            dirs.append(bundleSpecs)
-        }
-        self.specsDirectoryURLs = dirs
+        self.packReader = packReader ?? SpecPackReader(extraSpecDirectories: extraSpecDirectories)
     }
 
     public func availableSpecNames() -> Set<String> {
@@ -49,18 +50,14 @@ public final class JSSpecRuntime: @unchecked Sendable {
             if let cached = availableSpecNamesCache {
                 return cached
             }
-            var names: Set<String> = []
-            let fm = FileManager.default
-            for dir in specsDirectoryURLs {
-                if let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-                    for url in entries where url.pathExtension == "js" {
-                        names.insert(url.deletingPathExtension().lastPathComponent)
-                    }
-                }
-            }
+            let names = packReader.availableSpecNames()
             availableSpecNamesCache = names
             return names
         }
+    }
+
+    public func allCommandEntries() -> [SpecCommandEntry] {
+        packReader.allCommandEntries()
     }
 
     /// Pre-warms a spec in the JSContext so subsequent interactive completions stay ultra-fast.
@@ -117,9 +114,10 @@ public final class JSSpecRuntime: @unchecked Sendable {
 
             var rawSuggestions = (dict["suggestions"] as? [[String: Any]]) ?? []
             let rawFS = (dict["fileSystemQueries"] as? [[String: Any]]) ?? []
+            let isCommandArg = (dict["isCommandArg"] as? Bool) ?? false
 
             // JavaScriptCore drains Promise.resolve microtasks when returning to Swift;
-            // collect any results produced by `async` custom generators.
+            // collect any results produced by `async` custom generators or `generateSpec`.
             if (dict["hasPendingAsync"] as? Bool) == true,
                let drainFn = ctx.objectForKeyedSubscript("__caronDrainAsyncResults"),
                let asyncVal = drainFn.call(withArguments: []),
@@ -128,13 +126,16 @@ public final class JSSpecRuntime: @unchecked Sendable {
                 rawSuggestions.append(contentsOf: asyncItems)
             }
 
-            let suggestions = rawSuggestions.compactMap { Self.parseSuggestion($0, command: specName) }
+            let suggestions = rawSuggestions.compactMap {
+                Self.parseSuggestion($0, command: specName, cwd: cwd)
+            }
             let fsQueries = rawFS.map { Self.parseFSQuery($0) }
 
             return SpecEvaluationOutput(
                 suggestions: suggestions,
                 fileSystemQueries: fsQueries,
-                specFound: true
+                specFound: true,
+                isCommandArg: isCommandArg
             )
         }
     }
@@ -150,7 +151,6 @@ public final class JSSpecRuntime: @unchecked Sendable {
             // Keep runtime resilient to individual spec exceptions without logging user buffers.
         }
 
-        // Silent console shim inside JSC.
         let consoleShim = """
         var console = { log: function(){}, warn: function(){}, error: function(){}, info: function(){} };
         """
@@ -163,15 +163,18 @@ public final class JSSpecRuntime: @unchecked Sendable {
             let command: String
             let args: [String]
             let timeoutMs: Double?
+            let ttlMs: Double?
 
             if requestVal.isString, let rawCmd = requestVal.toString() {
                 command = "/bin/bash"
                 args = ["-c", rawCmd]
                 timeoutMs = nil
+                ttlMs = nil
             } else if requestVal.isArray, let arr = requestVal.toArray() as? [String], let first = arr.first {
                 command = first
                 args = Array(arr.dropFirst())
                 timeoutMs = nil
+                ttlMs = nil
             } else if let dict = requestVal.toDictionary() as? [String: Any] {
                 if let cmdStr = dict["command"] as? String {
                     command = cmdStr
@@ -180,17 +183,20 @@ public final class JSSpecRuntime: @unchecked Sendable {
                     return ["stdout": "", "stderr": "invalid command request", "status": 1]
                 }
                 timeoutMs = dict["timeout"] as? Double
+                ttlMs = dict["ttl"] as? Double
             } else {
                 return ["stdout": "", "stderr": "invalid command request", "status": 1]
             }
 
             let effectiveCwd = (requestVal.toDictionary()?["cwd"] as? String) ?? cwd
             let timeoutSec = timeoutMs.map { max(0.05, min($0 / 1000.0, 0.5)) }
+            let ttlSec = ttlMs.map { max(0.5, min($0 / 1000.0, 60.0)) }
             let result = runner.run(
                 command: command,
                 args: args,
                 cwd: effectiveCwd,
-                timeoutSeconds: timeoutSec
+                timeoutSeconds: timeoutSec,
+                ttlSeconds: ttlSec
             )
             return [
                 "stdout": result.stdout,
@@ -199,7 +205,19 @@ public final class JSSpecRuntime: @unchecked Sendable {
             ]
         }
 
+        // Dynamic `loadSpec` bridge: loads sub-specs (e.g. `aws/s3`, `dotnet/dotnet-new`, `docker`) on demand.
+        let loadSpecBlock: @convention(block) (JSValue) -> JSValue = { [weak self, weak ctx] nameVal in
+            guard let self, let ctx else {
+                return JSValue(nullIn: JSContext.current())
+            }
+            guard nameVal.isString, let specID = nameVal.toString(), !specID.isEmpty else {
+                return JSValue(nullIn: ctx)
+            }
+            return self.loadSpec(named: specID) ?? JSValue(nullIn: ctx)
+        }
+
         ctx.setObject(execBlock, forKeyedSubscript: "__caronExecSync" as NSString)
+        ctx.setObject(loadSpecBlock, forKeyedSubscript: "__caronLoadSpec" as NSString)
         ctx.evaluateScript(Self.runtimeBootstrapJS)
 
         self.context = ctx
@@ -210,39 +228,37 @@ public final class JSSpecRuntime: @unchecked Sendable {
         if let cached = loadedSpecs[specName] {
             return cached
         }
-        guard let ctx = ensureContext() else { return nil }
-
-        for dir in specsDirectoryURLs {
-            let fileURL = dir.appendingPathComponent("\(specName).js")
-            guard FileManager.default.fileExists(atPath: fileURL.path),
-                  let source = try? String(contentsOf: fileURL, encoding: .utf8)
-            else {
-                continue
-            }
-
-            let evaluated = ctx.evaluateScript(source, withSourceURL: fileURL)
-            guard let evaluated, !evaluated.isUndefined, !evaluated.isNull else {
-                return nil
-            }
-
-            // Support both object specs and function specs `() => Spec`.
-            let resolved: JSValue
-            if evaluated.isObject && ctx.evaluateScript("(function(x){ return typeof x === 'function'; })")?
-                .call(withArguments: [evaluated])?.toBool() == true
-            {
-                resolved = evaluated.call(withArguments: []) ?? evaluated
-            } else {
-                resolved = evaluated
-            }
-
-            loadedSpecs[specName] = resolved
-            return resolved
+        guard let ctx = ensureContext(),
+              let loaded = packReader.loadSource(for: specName)
+        else {
+            return nil
         }
 
-        return nil
+        let sourceURL = URL(fileURLWithPath: "/caron-specs/\(loaded.filename)")
+        let evaluated = ctx.evaluateScript(loaded.source, withSourceURL: sourceURL)
+        guard let evaluated, !evaluated.isUndefined, !evaluated.isNull else {
+            return nil
+        }
+
+        // Resolve function specs `() => Spec` and versioned specs created via `createVersionedSpec`.
+        var resolved: JSValue = evaluated
+        if let resolver = ctx.objectForKeyedSubscript("__caronResolveLoadedSpec"),
+           let unwrapped = resolver.call(withArguments: [evaluated]),
+           !unwrapped.isUndefined,
+           !unwrapped.isNull
+        {
+            resolved = unwrapped
+        }
+
+        // Bound JS cache so loading dozens of giant cloud specs never balloons memory.
+        if loadedSpecs.count > 128 {
+            loadedSpecs.removeAll(keepingCapacity: true)
+        }
+        loadedSpecs[specName] = resolved
+        return resolved
     }
 
-    private static func parseSuggestion(_ dict: [String: Any], command: String) -> Suggestion? {
+    private static func parseSuggestion(_ dict: [String: Any], command: String, cwd: String) -> Suggestion? {
         guard let name = dict["name"] as? String, !name.isEmpty else { return nil }
 
         let displayName = (dict["displayName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name
@@ -262,18 +278,34 @@ public final class JSSpecRuntime: @unchecked Sendable {
             command: command
         )
 
+        // When a spec generator emits a local file/folder path (e.g., `git add`, `git diff`),
+        // resolve its URL & Finder tags if it exists in `cwd` so Finder icons and folder colors show up.
+        var fileURL: URL? = nil
+        var finderTags: [FinderTag] = []
+        if (kind == .file || kind == .folder), !cwd.isEmpty {
+            let trimmedPath = name.hasSuffix("/") ? String(name.dropLast()) : name
+            if !trimmedPath.isEmpty {
+                let candidateURL = trimmedPath.hasPrefix("/")
+                    ? URL(fileURLWithPath: trimmedPath)
+                    : URL(fileURLWithPath: cwd).appendingPathComponent(trimmedPath)
+                if FileManager.default.fileExists(atPath: candidateURL.path) {
+                    fileURL = candidateURL
+                    finderTags = FileSystemSuggester.readFinderTags(at: candidateURL)
+                }
+            }
+        }
+
         let insertValue: String
         let isRawInsert: Bool
         let appendSpace: Bool
         let keepOpen: Bool
 
         if let rawInsert, !rawInsert.isEmpty {
-            // Strip `{cursor}` placeholders used by some Fig specs cleanly.
             let cleaned = rawInsert.replacingOccurrences(of: "{cursor}", with: "")
             insertValue = cleaned
-            isRawInsert = cleaned.hasSuffix("=") || cleaned.contains(" ")
-            appendSpace = !cleaned.hasSuffix("=") && !cleaned.hasSuffix("/") && !cleaned.hasSuffix(" ")
-            keepOpen = cleaned.hasSuffix("=") || cleaned.hasSuffix("/")
+            isRawInsert = cleaned.hasSuffix("=") || cleaned.contains(" ") || cleaned.hasSuffix(",")
+            appendSpace = !cleaned.hasSuffix("=") && !cleaned.hasSuffix("/") && !cleaned.hasSuffix(" ") && !cleaned.hasSuffix(",")
+            keepOpen = cleaned.hasSuffix("=") || cleaned.hasSuffix("/") || cleaned.hasSuffix(",")
         } else {
             insertValue = name
             isRawInsert = false
@@ -287,8 +319,8 @@ public final class JSSpecRuntime: @unchecked Sendable {
             expectedArgs: expectedArgs,
             description: description?.isEmpty == true ? nil : description,
             kind: kind,
-            fileURL: nil,
-            finderTags: [],
+            fileURL: fileURL,
+            finderTags: finderTags,
             basePriority: priority,
             appendSpace: appendSpace,
             keepMenuOpenAfterInsert: keepOpen,
@@ -326,8 +358,10 @@ public final class JSSpecRuntime: @unchecked Sendable {
         if lowerDesc.contains("remote") || lowerIcon.contains("github") || lowerIcon.contains("gitlab") || lowerIcon.contains("box") {
             return .remote
         }
-        if lowerIcon.contains("type=npm") || lowerIcon.contains("type=yarn") || (command == "npm" && rawKind == "generator") {
-            if iconHint == "📦" || lowerDesc.contains("dependency") {
+        if lowerIcon.contains("type=npm") || lowerIcon.contains("type=yarn") || lowerIcon.contains("type=pnpm")
+            || ((command == "npm" || command == "yarn" || command == "pnpm" || command == "bun") && rawKind == "generator")
+        {
+            if iconHint == "📦" || lowerDesc.contains("dependency") || lowerDesc.contains("package") {
                 return .package
             }
             return .script
@@ -341,8 +375,11 @@ public final class JSSpecRuntime: @unchecked Sendable {
         if lowerIcon.contains("type=node") || lowerDesc.contains("commit") {
             return .commit
         }
-        if iconHint == "📦" {
+        if iconHint == "📦" || lowerIcon.contains("type=package") {
             return .package
+        }
+        if lowerDesc.contains("script") || lowerDesc.contains("target") || lowerDesc.contains("task") {
+            return .script
         }
         return .argument
     }
@@ -366,25 +403,137 @@ public final class JSSpecRuntime: @unchecked Sendable {
     (function () {
       "use strict";
 
+      function normalizeStringList(items) {
+        if (!Array.isArray(items)) return [];
+        return items.map(function (item) {
+          if (typeof item === "string") return { name: item };
+          return item;
+        }).filter(function (x) { return x && x.name; });
+      }
+
       globalThis.__caronGenerators = {
         filepaths: function (options) {
           return { __caronBuiltin: "filepaths", options: options || {} };
         },
+        keyValue: function (options) {
+          var opts = options || {};
+          var sep = typeof opts.separator === "string" ? opts.separator : "=";
+          return {
+            custom: function (tokens) {
+              var cur = tokens.length > 0 ? tokens[tokens.length - 1] : "";
+              var idx = cur.indexOf(sep);
+              if (idx === -1) {
+                var keys = normalizeStringList(typeof opts.keys === "function" ? [] : opts.keys);
+                return keys.map(function (k) {
+                  return {
+                    name: k.name,
+                    displayName: k.displayName || k.name,
+                    insertValue: k.insertValue || (k.name + sep),
+                    description: k.description
+                  };
+                });
+              }
+              var keyPart = cur.slice(0, idx);
+              var vals = normalizeStringList(typeof opts.values === "function" ? [] : opts.values);
+              return vals.map(function (v) {
+                return {
+                  name: keyPart + sep + v.name,
+                  displayName: v.displayName || v.name,
+                  insertValue: keyPart + sep + (v.insertValue || v.name),
+                  description: v.description
+                };
+              });
+            }
+          };
+        },
+        keyValueList: function (options) {
+          var opts = options || {};
+          var delimiter = typeof opts.delimiter === "string" ? opts.delimiter : ",";
+          var sep = typeof opts.separator === "string" ? opts.separator : "=";
+          return {
+            custom: function (tokens) {
+              var cur = tokens.length > 0 ? tokens[tokens.length - 1] : "";
+              var lastDel = cur.lastIndexOf(delimiter);
+              var prefix = lastDel >= 0 ? cur.slice(0, lastDel + delimiter.length) : "";
+              var part = lastDel >= 0 ? cur.slice(lastDel + delimiter.length) : cur;
+              var eq = part.indexOf(sep);
+              if (eq === -1) {
+                var keys = normalizeStringList(opts.keys);
+                return keys.map(function (k) {
+                  return {
+                    name: prefix + k.name,
+                    displayName: k.displayName || k.name,
+                    insertValue: prefix + k.name + sep,
+                    description: k.description
+                  };
+                });
+              }
+              var kPart = part.slice(0, eq);
+              var vals = normalizeStringList(opts.values);
+              return vals.map(function (v) {
+                return {
+                  name: prefix + kPart + sep + v.name,
+                  displayName: v.displayName || v.name,
+                  insertValue: prefix + kPart + sep + v.name,
+                  description: v.description
+                };
+              });
+            }
+          };
+        },
+        valueList: function (options) {
+          var opts = options || {};
+          var delimiter = typeof opts.delimiter === "string" ? opts.delimiter : ",";
+          return {
+            custom: function (tokens) {
+              var cur = tokens.length > 0 ? tokens[tokens.length - 1] : "";
+              var lastDel = cur.lastIndexOf(delimiter);
+              var prefix = lastDel >= 0 ? cur.slice(0, lastDel + delimiter.length) : "";
+              var vals = normalizeStringList(opts.values);
+              return vals.map(function (v) {
+                return {
+                  name: prefix + v.name,
+                  displayName: v.displayName || v.name,
+                  insertValue: prefix + (v.insertValue || v.name),
+                  description: v.description
+                };
+              });
+            }
+          };
+        },
         ai: function () {
-          return { __caronBuiltin: "disabled" };
-        },
-        keyValue: function () {
-          return { __caronBuiltin: "disabled" };
-        },
-        keyValueList: function () {
-          return { __caronBuiltin: "disabled" };
-        },
-        valueList: function () {
           return { __caronBuiltin: "disabled" };
         }
       };
 
-      globalThis.__caronHelpers = {};
+      globalThis.__caronHelpers = {
+        createVersionedSpec: function (specName, versionFiles) {
+          return {
+            __caronVersionedSpec: true,
+            name: specName,
+            versions: Array.isArray(versionFiles) ? versionFiles : []
+          };
+        }
+      };
+
+      globalThis.__caronResolveLoadedSpec = function (loaded) {
+        if (!loaded) return null;
+        var resolved = loaded;
+        if (typeof resolved === "function") {
+          try {
+            resolved = resolved();
+          } catch (e) {
+            return null;
+          }
+        }
+        if (resolved && resolved.__caronVersionedSpec && Array.isArray(resolved.versions) && resolved.versions.length > 0) {
+          // Pick the newest bundled versioned spec (e.g. `az/2.53.0`).
+          var latest = resolved.versions[resolved.versions.length - 1];
+          var sub = __caronLoadSpec(resolved.name + "/" + latest);
+          if (sub) return sub;
+        }
+        return resolved;
+      };
 
       function toArray(value) {
         if (value == null) return [];
@@ -415,6 +564,49 @@ public final class JSSpecRuntime: @unchecked Sendable {
           }
         }
         return parts.join(" ");
+      }
+
+      function resolveDynamicNode(node, allTokens, cwd) {
+        if (!node || typeof node !== "object") return node;
+        if (node.loadSpec == null) return node;
+
+        var loaded = null;
+        try {
+          if (typeof node.loadSpec === "string") {
+            loaded = __caronLoadSpec(node.loadSpec);
+          } else if (typeof node.loadSpec === "object" && typeof node.loadSpec.name === "string") {
+            loaded = __caronLoadSpec(node.loadSpec.name);
+          } else if (typeof node.loadSpec === "function") {
+            var res = node.loadSpec(allTokens, makeExecuteCommand(cwd));
+            if (typeof res === "string") {
+              loaded = __caronLoadSpec(res);
+            } else if (res && typeof res === "object" && typeof res.then !== "function") {
+              loaded = res.name && !res.subcommands && !res.options && !res.args
+                ? __caronLoadSpec(res.name)
+                : res;
+            }
+          }
+        } catch (e) {}
+
+        if (!loaded || typeof loaded !== "object") return node;
+        return Object.assign({}, loaded, {
+          name: node.name || loaded.name,
+          description: node.description || loaded.description,
+          subcommands: toArray(node.subcommands).concat(toArray(loaded.subcommands)),
+          options: toArray(node.options).concat(toArray(loaded.options)),
+          args: node.args || loaded.args
+        });
+      }
+
+      function makeExecuteCommand(cwd) {
+        return function (req) {
+          var payload = req;
+          if (payload && typeof payload === "object" && !Array.isArray(payload) && !payload.cwd) {
+            payload = Object.assign({ cwd: cwd }, payload);
+          }
+          var res = __caronExecSync(payload);
+          return Promise.resolve(res);
+        };
       }
 
       function findSubcommand(node, token) {
@@ -535,10 +727,7 @@ public final class JSSpecRuntime: @unchecked Sendable {
         }
 
         if (typeof gen.custom === "function") {
-          var executeShellCommand = function (req) {
-            var res = __caronExecSync(req);
-            return Promise.resolve(res);
-          };
+          var executeShellCommand = makeExecuteCommand(cwd);
           var shellContext = {
             currentWorkingDirectory: cwd,
             currentProcess: "zsh",
@@ -577,9 +766,22 @@ public final class JSSpecRuntime: @unchecked Sendable {
         }
 
         if (gen.script != null) {
-          var scriptInput = typeof gen.script === "function" ? gen.script(allTokens) : gen.script;
+          var scriptInput = null;
+          try {
+            scriptInput = typeof gen.script === "function" ? gen.script(allTokens) : gen.script;
+          } catch (e) {
+            return;
+          }
           if (!scriptInput) return;
-          var execRes = __caronExecSync(scriptInput);
+
+          var reqPayload = scriptInput;
+          if (gen.cache && typeof gen.cache.ttl === "number") {
+            if (Array.isArray(scriptInput) && scriptInput.length > 0) {
+              reqPayload = { command: scriptInput[0], args: scriptInput.slice(1), ttl: gen.cache.ttl };
+            }
+          }
+
+          var execRes = __caronExecSync(reqPayload);
           var rawStdout = (execRes && typeof execRes.stdout === "string") ? execRes.stdout : "";
           // Fig's runtime trims trailing newlines before passing stdout to postProcess/splitOn.
           var stdout = rawStdout.replace(/\r?\n+$/, "");
@@ -606,7 +808,19 @@ public final class JSSpecRuntime: @unchecked Sendable {
       }
 
       function evaluateArg(argSpec, allTokens, cwd, outSuggestions, fsQueries) {
-        if (!argSpec || typeof argSpec !== "object") return;
+        if (!argSpec || typeof argSpec !== "object") return false;
+
+        if (argSpec.loadSpec != null) {
+          var loadedArg = resolveDynamicNode(argSpec, allTokens, cwd);
+          if (loadedArg !== argSpec) {
+            var loadedSubs = toArray(loadedArg.subcommands);
+            for (var ls = 0; ls < loadedSubs.length; ls++) {
+              var lsc = loadedSubs[ls];
+              if (!lsc || lsc.hidden) continue;
+              pushSuggestionItem(outSuggestions, lsc, "subcommand", formatExpectedArgs(lsc.args));
+            }
+          }
+        }
 
         // Static suggestions on the arg
         var staticSugs = toArray(argSpec.suggestions);
@@ -624,6 +838,8 @@ public final class JSSpecRuntime: @unchecked Sendable {
         for (var g = 0; g < gens.length; g++) {
           runGenerator(gens[g], allTokens, cwd, outSuggestions, fsQueries);
         }
+
+        return Boolean(argSpec.isCommand);
       }
 
       globalThis.__caronPendingPromises = [];
@@ -640,11 +856,11 @@ public final class JSSpecRuntime: @unchecked Sendable {
         var activeOptionName = input.activeOptionName || null;
 
         var allTokens = tokensBefore.concat([currentWord]);
-        var nodeChain = [spec];
-        var currentNode = spec;
+        var rootNode = resolveDynamicNode(spec, allTokens, cwd);
+        var nodeChain = [rootNode];
+        var currentNode = rootNode;
         var usedOptions = Object.create(null);
 
-        // Walk completed tokens after the root command (index 0 is command name).
         var positionalCount = 0;
         var pendingOptionArgs = [];
         var pendingOptionArgIndex = 0;
@@ -660,7 +876,6 @@ public final class JSSpecRuntime: @unchecked Sendable {
             continue;
           }
 
-          // If previous option requires an argument, consume it first.
           if (pendingOptionArgIndex < pendingOptionArgs.length) {
             var expectedOptArg = pendingOptionArgs[pendingOptionArgIndex];
             if (!expectedOptArg.isVariadic) {
@@ -668,7 +883,6 @@ public final class JSSpecRuntime: @unchecked Sendable {
             } else if (!seenDoubleDash && tok.charAt(0) === "-") {
               pendingOptionArgs = [];
               pendingOptionArgIndex = 0;
-              // Fall through to handle this flag token.
             } else {
               continue;
             }
@@ -677,7 +891,6 @@ public final class JSSpecRuntime: @unchecked Sendable {
             }
           }
 
-          // Handle flags/options before `--`.
           if (!seenDoubleDash && tok.charAt(0) === "-" && tok.length > 1) {
             var availableOpts = collectOptions(nodeChain);
             var eqIdx = tok.indexOf("=");
@@ -688,7 +901,6 @@ public final class JSSpecRuntime: @unchecked Sendable {
               for (var k = 0; k < optNames.length; k++) usedOptions[optNames[k]] = true;
               if (eqIdx === -1 && matchedOpt.args) {
                 var optArgs = toArray(matchedOpt.args);
-                // Only expect next token as option arg if first arg is not optional or doesn't require `=` separator.
                 if (optArgs.length > 0 && !matchedOpt.requiresSeparator) {
                   pendingOptionArgs = optArgs;
                   pendingOptionArgIndex = 0;
@@ -698,10 +910,10 @@ public final class JSSpecRuntime: @unchecked Sendable {
             continue;
           }
 
-          // Match subcommand if no positional args have been consumed yet.
           if (positionalCount === 0) {
             var sub = findSubcommand(currentNode, tok);
             if (sub) {
+              sub = resolveDynamicNode(sub, allTokens, cwd);
               currentNode = sub;
               nodeChain.push(sub);
               positionalCount = 0;
@@ -711,39 +923,64 @@ public final class JSSpecRuntime: @unchecked Sendable {
             }
           }
 
-          // Otherwise treat token as positional argument for `currentNode`.
           positionalCount++;
+        }
+
+        // Run dynamic `generateSpec` on the resolved node if defined (e.g. make/npm/cargo/just).
+        if (currentNode && typeof currentNode.generateSpec === "function") {
+          try {
+            var genPromise = currentNode.generateSpec(allTokens, makeExecuteCommand(cwd));
+            if (genPromise && typeof genPromise.then === "function") {
+              globalThis.__caronPendingPromises.push(genPromise);
+              genPromise.then(
+                function (dynamicSub) {
+                  if (!dynamicSub || typeof dynamicSub !== "object") return;
+                  var dSubs = toArray(dynamicSub.subcommands);
+                  for (var ds = 0; ds < dSubs.length; ds++) {
+                    if (dSubs[ds] && !dSubs[ds].hidden) {
+                      globalThis.__caronResolvedAsyncItems.push(Object.assign({}, dSubs[ds], { __caronKind: "subcommand" }));
+                    }
+                  }
+                },
+                function () {}
+              );
+            }
+          } catch (e) {}
         }
 
         var suggestions = [];
         var fsQueries = [];
+        var isCommandArg = false;
         var currentOptions = collectOptions(nodeChain);
 
-        // Case A: User is completing `--option=value`.
+        // Case A: Completing `--option=value`.
         if (activeOptionName && !hasDoubleDash) {
           var inlineOpt = findOption(currentOptions, activeOptionName);
           if (inlineOpt && inlineOpt.args) {
             var inlineArgs = toArray(inlineOpt.args);
             if (inlineArgs.length > 0) {
-              evaluateArg(inlineArgs[0], allTokens, cwd, suggestions, fsQueries);
+              if (evaluateArg(inlineArgs[0], allTokens, cwd, suggestions, fsQueries)) {
+                isCommandArg = true;
+              }
             }
           }
-          return finalizeResult(suggestions, fsQueries);
+          return finalizeResult(suggestions, fsQueries, isCommandArg);
         }
 
-        // Case B: User is typing a flag (`-` or `--...`) before `--`.
         var typingFlag = !hasDoubleDash && currentWord.charAt(0) === "-";
 
-        // Case C: Pending argument of the immediately preceding option.
+        // Case B: Pending argument of the immediately preceding option.
         if (!typingFlag && pendingOptionArgIndex < pendingOptionArgs.length) {
           var optArg = pendingOptionArgs[pendingOptionArgIndex];
-          evaluateArg(optArg, allTokens, cwd, suggestions, fsQueries);
+          if (evaluateArg(optArg, allTokens, cwd, suggestions, fsQueries)) {
+            isCommandArg = true;
+          }
           if (!optArg.isOptional) {
-            return finalizeResult(suggestions, fsQueries);
+            return finalizeResult(suggestions, fsQueries, isCommandArg);
           }
         }
 
-        // Subcommands (when no positional arg has been passed yet and not typing a flag).
+        // Subcommands
         var subcommands = toArray(currentNode && currentNode.subcommands);
         if (!typingFlag && positionalCount === 0 && subcommands.length > 0) {
           for (var s = 0; s < subcommands.length; s++) {
@@ -801,11 +1038,13 @@ public final class JSSpecRuntime: @unchecked Sendable {
             activeArg = nodeArgs[nodeArgs.length - 1];
           }
           if (activeArg) {
-            evaluateArg(activeArg, allTokens, cwd, suggestions, fsQueries);
+            if (evaluateArg(activeArg, allTokens, cwd, suggestions, fsQueries)) {
+              isCommandArg = true;
+            }
           }
         }
 
-        // Additional suggestions on the node itself (e.g. aliases generator in git).
+        // Additional suggestions on the node itself.
         if (!typingFlag && positionalCount === 0 && currentNode && currentNode.additionalSuggestions) {
           var extras = toArray(currentNode.additionalSuggestions);
           for (var e = 0; e < extras.length; e++) {
@@ -813,13 +1052,14 @@ public final class JSSpecRuntime: @unchecked Sendable {
           }
         }
 
-        return finalizeResult(suggestions, fsQueries);
+        return finalizeResult(suggestions, fsQueries, isCommandArg);
       };
 
-      function finalizeResult(suggestions, fsQueries) {
+      function finalizeResult(suggestions, fsQueries, isCommandArg) {
         return {
           suggestions: suggestions,
           fileSystemQueries: fsQueries,
+          isCommandArg: Boolean(isCommandArg),
           hasPendingAsync: globalThis.__caronPendingPromises.length > 0
         };
       }
@@ -828,7 +1068,9 @@ public final class JSSpecRuntime: @unchecked Sendable {
         var out = [];
         var list = globalThis.__caronResolvedAsyncItems;
         for (var i = 0; i < list.length; i++) {
-          pushSuggestionItem(out, list[i], "generator", "");
+          var item = list[i];
+          var k = (item && item.__caronKind) ? item.__caronKind : "generator";
+          pushSuggestionItem(out, item, k, "");
         }
         globalThis.__caronResolvedAsyncItems = [];
         return out;

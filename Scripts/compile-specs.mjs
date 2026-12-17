@@ -1,135 +1,344 @@
 #!/usr/bin/env node
 /**
  * Compiles TypeScript completion specs from withfig/autocomplete (MIT License)
- * into standalone ES2020 JavaScript modules executable inside Apple JavaScriptCore.
+ * into minified standalone ES2020 JavaScript modules executable inside Apple JavaScriptCore.
+ *
+ * By default (`--all`), packs all compiled specs into an indexed per-entry raw-deflate archive
+ * (`caron-specs.pack` + `manifest.json`) for O(1) memory-mapped loading and compact bundle size.
  *
  * Usage:
- *   node Scripts/compile-specs.mjs <withfig-src-dir> <output-dir> [spec1 spec2 ...]
+ *   node Scripts/compile-specs.mjs <withfig-src-dir> <output-dir> [--all | spec1 spec2 ...] [--unpacked]
  *
- * Example:
- *   node Scripts/compile-specs.mjs /tmp/withfig-autocomplete-src/src Sources/SpecEngine/Resources/Specs git npm cd ls
+ * Options:
+ *   ESBUILD_NODE_MODULES  Optional path to node_modules containing esbuild, yaml, semver, strip-json-comments
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { stripTypeScriptTypes } from "node:module";
+import zlib from "node:zlib";
+import { createRequire } from "node:module";
 
-const [, , srcDir, outDir, ...specNames] = process.argv;
+const [, , srcDir, outDir, ...rawArgs] = process.argv;
 
 if (!srcDir || !outDir) {
   console.error(
-    "Usage: node Scripts/compile-specs.mjs <withfig-src-dir> <output-dir> [spec ...]"
+    "Usage: node Scripts/compile-specs.mjs <withfig-src-dir> <output-dir> [--all | spec ...] [--unpacked]"
   );
   process.exit(1);
 }
 
-const targets = specNames.length > 0 ? specNames : ["git", "npm", "cd", "ls"];
-fs.mkdirSync(outDir, { recursive: true });
+const extraNodeModules =
+  process.env.ESBUILD_NODE_MODULES || "/tmp/caron-spec-compiler/node_modules";
 
-function transformImportsAndExports(jsCode) {
-  let out = jsCode;
+const require = createRequire(
+  fs.existsSync(path.join(extraNodeModules, "esbuild", "package.json"))
+    ? path.join(extraNodeModules, "esbuild", "package.json")
+    : import.meta.url
+);
+const esbuild = require("esbuild");
 
-  // Replace imports from @fig/autocomplete-generators with runtime shim calls.
-  out = out.replace(
-    /import\s*\{([^}]+)\}\s*from\s*["']@fig\/autocomplete-generators["']\s*;?/g,
-    (_, names) => {
-      const cleaned = names
-        .split(",")
-        .map((n) => n.trim())
-        .filter(Boolean)
-        .map((n) => n.replace(/\s+as\s+/, ": "))
-        .join(", ");
-      return `const { ${cleaned} } = globalThis.__caronGenerators;`;
+// Proprietary / example specs explicitly excluded to preserve Caron's independent identity.
+const EXCLUDED_TOP_LEVEL = new Set([
+  "fig",
+  "figterm",
+  "cw",
+  "q",
+  "kiro",
+  "example",
+  "@fig",
+  "@withfig",
+]);
+
+const unpacked = rawArgs.includes("--unpacked");
+const requestedSpecs = rawArgs.filter((a) => !a.startsWith("--"));
+const compileAll = requestedSpecs.length === 0 || rawArgs.includes("--all");
+
+function walkTsFiles(dir, baseDir = dir) {
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    const rel = path.relative(baseDir, full);
+    const topSegment = rel.split(path.sep)[0].replace(/\.ts$/, "");
+    if (EXCLUDED_TOP_LEVEL.has(topSegment)) continue;
+
+    if (entry.isDirectory()) {
+      results.push(...walkTsFiles(full, baseDir));
+    } else if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) {
+      results.push({ full, rel });
     }
-  );
-
-  // Replace imports from @fig/autocomplete-helpers if encountered in future specs.
-  out = out.replace(
-    /import\s*\{([^}]+)\}\s*from\s*["']@fig\/autocomplete-helpers["']\s*;?/g,
-    (_, names) => {
-      const cleaned = names
-        .split(",")
-        .map((n) => n.trim())
-        .filter(Boolean)
-        .map((n) => n.replace(/\s+as\s+/, ": "))
-        .join(", ");
-      return `const { ${cleaned} } = globalThis.__caronHelpers;`;
-    }
-  );
-
-  // Strip `export ` modifiers from top-level declarations.
-  out = out.replace(
-    /^export\s+(const|let|var|function|async\s+function|class)\b/gm,
-    "$1"
-  );
-
-  // Convert `export default <expr>;` into a return value captured by the IIFE.
-  out = out.replace(
-    /^export\s+default\s+([^;\n]+);?/gm,
-    "return ($1);"
-  );
-
-  return out;
+  }
+  return results;
 }
 
-const header = `// Compiled from withfig/autocomplete (MIT License, Copyright (c) 2021 Hercules Labs Inc.)\n// Runtime target: Apple JavaScriptCore (local-only, no network access).\n`;
-
-for (const name of targets) {
-  const inputPath = path.join(srcDir, `${name}.ts`);
-  if (!fs.existsSync(inputPath)) {
-    console.error(`Spec source not found: ${inputPath}`);
-    process.exit(1);
+function collectTargets() {
+  const absSrc = path.resolve(srcDir);
+  if (compileAll) {
+    return walkTsFiles(absSrc);
   }
+  const files = [];
+  for (const name of requestedSpecs) {
+    const direct = path.join(absSrc, `${name}.ts`);
+    const indexed = path.join(absSrc, name, "index.ts");
+    if (fs.existsSync(direct)) {
+      files.push({ full: direct, rel: `${name}.ts` });
+    } else if (fs.existsSync(indexed)) {
+      files.push({ full: indexed, rel: path.join(name, "index.ts") });
+    } else {
+      console.error(`Spec source not found for '${name}'`);
+      process.exit(1);
+    }
+  }
+  return files;
+}
 
-  const tsSource = fs.readFileSync(inputPath, "utf8");
-  const stripped = stripTypeScriptTypes(tsSource, {
-    mode: "transform",
-    sourceUrl: `${name}.ts`,
-  });
-  const body = transformImportsAndExports(stripped);
+const caronShimPlugin = {
+  name: "caron-spec-shims",
+  setup(build) {
+    build.onResolve({ filter: /^@fig\/autocomplete-generators$/ }, () => ({
+      path: "@fig/autocomplete-generators",
+      namespace: "caron-shim",
+    }));
+    build.onResolve({ filter: /^@fig\/autocomplete-helpers$/ }, () => ({
+      path: "@fig/autocomplete-helpers",
+      namespace: "caron-shim",
+    }));
+    build.onResolve({ filter: /^typescript$/ }, () => ({
+      path: "typescript",
+      namespace: "caron-shim",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "caron-shim" }, (args) => {
+      if (args.path === "@fig/autocomplete-generators") {
+        return {
+          contents: `
+            const g = globalThis.__caronGenerators;
+            export const filepaths = g.filepaths;
+            export const keyValue = g.keyValue;
+            export const keyValueList = g.keyValueList;
+            export const valueList = g.valueList;
+            export const ai = g.ai;
+          `,
+          loader: "js",
+        };
+      }
+      if (args.path === "@fig/autocomplete-helpers") {
+        return {
+          contents: `
+            const h = globalThis.__caronHelpers;
+            export const createVersionedSpec = h.createVersionedSpec;
+          `,
+          loader: "js",
+        };
+      }
+      return { contents: "export default {};", loader: "js" };
+    });
+  },
+};
 
-  const wrapped = `${header}(function () {\n"use strict";\n${body}\n})();\n`;
-
-  // Validate syntax and verify it evaluates cleanly against the runtime shim.
+function makeValidationSandbox() {
   const sandbox = {
-    globalThis: {},
-    console: { log() {}, error() {}, warn() {} },
+    globalThis: null,
+    console: { log() {}, error() {}, warn() {}, info() {} },
+    __caronGenerators: {
+      filepaths: (options = {}) => ({ __caronBuiltin: "filepaths", options }),
+      keyValue: (options = {}) => ({ __caronBuiltin: "keyValue", options }),
+      keyValueList: (options = {}) => ({ __caronBuiltin: "keyValueList", options }),
+      valueList: (options = {}) => ({ __caronBuiltin: "valueList", options }),
+      ai: () => ({ __caronBuiltin: "disabled" }),
+    },
+    __caronHelpers: {
+      createVersionedSpec: (specName, versions) => ({
+        __caronVersionedSpec: true,
+        name: specName,
+        versions: Array.isArray(versions) ? versions : [],
+      }),
+    },
+    __caronLoadSpec: () => null,
   };
   sandbox.globalThis = sandbox;
-  sandbox.__caronGenerators = {
-    filepaths: (options = {}) => ({ __caronBuiltin: "filepaths", options }),
-    ai: () => ({ __caronBuiltin: "disabled" }),
-    keyValue: () => ({ __caronBuiltin: "disabled" }),
-    keyValueList: () => ({ __caronBuiltin: "disabled" }),
-    valueList: () => ({ __caronBuiltin: "disabled" }),
-  };
-  sandbox.__caronHelpers = {};
-
-  const result = vm.runInNewContext(wrapped, sandbox, {
-    filename: `${name}.js`,
-  });
-
-  if (!result || (typeof result !== "object" && typeof result !== "function")) {
-    console.error(`Failed to evaluate spec '${name}': unexpected default export.`);
-    process.exit(1);
-  }
-
-  const resolvedSpec = typeof result === "function" ? result() : result;
-  if (!resolvedSpec || !resolvedSpec.name) {
-    console.error(`Spec '${name}' is missing required 'name' property.`);
-    process.exit(1);
-  }
-
-  const outputPath = path.join(outDir, `${name}.js`);
-  fs.writeFileSync(outputPath, wrapped, "utf8");
-  const subCount = Array.isArray(resolvedSpec.subcommands)
-    ? resolvedSpec.subcommands.length
-    : 0;
-  const optCount = Array.isArray(resolvedSpec.options)
-    ? resolvedSpec.options.length
-    : 0;
-  console.log(
-    `Compiled ${name}.ts -> ${outputPath} (${(wrapped.length / 1024).toFixed(1)} KiB, subcommands=${subCount}, options=${optCount})`
-  );
+  return sandbox;
 }
+
+async function main() {
+  const absOut = path.resolve(outDir);
+  if (compileAll && fs.existsSync(absOut)) {
+    fs.rmSync(absOut, { recursive: true, force: true });
+  }
+  fs.mkdirSync(absOut, { recursive: true });
+
+  const targets = collectTargets();
+  const manifestEntries = new Map();
+  const aliasMap = {};
+  const compiledMap = new Map();
+
+  let skippedCount = 0;
+  let totalRawBytes = 0;
+  const failures = [];
+
+  const BATCH_SIZE = 24;
+
+  for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+    const batch = targets.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async ({ full, rel }) => {
+        const normalizedRel = rel.split(path.sep).join("/");
+        const outRel = normalizedRel.endsWith("/index.ts")
+          ? normalizedRel.slice(0, -"/index.ts".length) + ".js"
+          : normalizedRel.slice(0, -".ts".length) + ".js";
+        const specId = outRel.slice(0, -".js".length);
+        const isTopLevel = !specId.includes("/");
+
+        try {
+          const buildRes = await esbuild.build({
+            entryPoints: [full],
+            bundle: true,
+            minify: true,
+            write: false,
+            format: "iife",
+            globalName: "__caronSpecMod",
+            target: ["es2020", "safari15"],
+            platform: "neutral",
+            mainFields: ["module", "main"],
+            nodePaths: [extraNodeModules],
+            plugins: [caronShimPlugin],
+            logLevel: "silent",
+          });
+
+          const rawCode = buildRes.outputFiles[0].text;
+          const wrapped =
+            `(function(){"use strict";${rawCode}` +
+            `return __caronSpecMod&&__caronSpecMod.default!==undefined?__caronSpecMod.default:__caronSpecMod;})();\n`;
+
+          const sandbox = makeValidationSandbox();
+          const evaluated = vm.runInNewContext(wrapped, sandbox, {
+            filename: outRel,
+            timeout: 1000,
+          });
+
+          if (!evaluated || (typeof evaluated !== "object" && typeof evaluated !== "function")) {
+            skippedCount++;
+            return;
+          }
+
+          let resolved = evaluated;
+          if (typeof evaluated === "function") {
+            try {
+              resolved = evaluated();
+            } catch {
+              resolved = { name: path.basename(specId) };
+            }
+          }
+
+          if (
+            !isTopLevel &&
+            resolved &&
+            typeof resolved === "object" &&
+            !resolved.name &&
+            !resolved.subcommands &&
+            !resolved.options &&
+            !resolved.args &&
+            !resolved.__caronVersionedSpec
+          ) {
+            skippedCount++;
+            return;
+          }
+
+          const rawBuf = Buffer.from(wrapped, "utf8");
+          compiledMap.set(specId, { outRel, rawBuf });
+          totalRawBytes += rawBuf.length;
+
+          if (isTopLevel) {
+            const desc =
+              typeof resolved?.description === "string"
+                ? resolved.description.trim()
+                : "";
+            const names = Array.isArray(resolved?.name)
+              ? resolved.name.filter((n) => typeof n === "string" && n.length > 0)
+              : typeof resolved?.name === "string" && resolved.name.length > 0
+                ? [resolved.name]
+                : [specId];
+
+            const primaryName = specId;
+            manifestEntries.set(primaryName, {
+              name: primaryName,
+              description: desc,
+              aliases: names.filter((n) => n !== primaryName),
+            });
+
+            for (const alias of names) {
+              if (alias !== primaryName && !EXCLUDED_TOP_LEVEL.has(alias)) {
+                aliasMap[alias] = primaryName;
+              }
+            }
+          }
+        } catch (err) {
+          failures.push({ rel, message: err?.message || String(err) });
+        }
+      })
+    );
+  }
+
+  const sortedIds = Array.from(compiledMap.keys()).sort();
+  const packEntries = {};
+  let totalPackBytes = 0;
+
+  if (unpacked) {
+    for (const id of sortedIds) {
+      const { outRel, rawBuf } = compiledMap.get(id);
+      const outPath = path.join(absOut, outRel);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, rawBuf);
+    }
+  } else {
+    const chunks = [];
+    let offset = 0;
+    for (const id of sortedIds) {
+      const { rawBuf } = compiledMap.get(id);
+      const compressed = zlib.deflateRawSync(rawBuf, { level: 9 });
+      packEntries[id] = [offset, compressed.length, rawBuf.length];
+      chunks.push(compressed);
+      offset += compressed.length;
+    }
+    const packBuffer = Buffer.concat(chunks);
+    totalPackBytes = packBuffer.length;
+    fs.writeFileSync(path.join(absOut, "caron-specs.pack"), packBuffer);
+  }
+
+  const commands = Array.from(manifestEntries.values()).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
+  const manifest = {
+    version: 2,
+    source: "withfig/autocomplete",
+    license: "MIT",
+    specCount: sortedIds.length,
+    commandCount: commands.length,
+    commands,
+    aliases: Object.fromEntries(
+      Object.entries(aliasMap).sort(([a], [b]) => a.localeCompare(b))
+    ),
+    entries: packEntries,
+  };
+
+  fs.writeFileSync(
+    path.join(absOut, "manifest.json"),
+    JSON.stringify(manifest),
+    "utf8"
+  );
+
+  console.log(
+    `Compiled ${sortedIds.length} specs (${commands.length} top-level commands, ${Object.keys(aliasMap).length} aliases), skipped ${skippedCount}, ${failures.length} failures. Raw: ${(totalRawBytes / 1048576).toFixed(2)} MiB` +
+      (unpacked ? " (unpacked)" : `, Packed: ${(totalPackBytes / 1048576).toFixed(2)} MiB`)
+  );
+  if (failures.length > 0) {
+    for (const f of failures.slice(0, 15)) {
+      console.log(`  - ${f.rel}: ${f.message.split("\n")[0]}`);
+    }
+    process.exitCode = 1;
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

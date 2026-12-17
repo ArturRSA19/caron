@@ -268,9 +268,41 @@ public final class GeneratorRunner: @unchecked Sendable {
             return paths.map { mtimeStamp($0) }.joined(separator: "|")
         }
 
-        if base == "npm" || (base == "bash" && args.joined(separator: " ").contains("package.json")) {
+        if base == "npm" || base == "yarn" || base == "pnpm" || base == "bun"
+            || (base == "bash" && args.joined(separator: " ").contains("package.json"))
+        {
             if let pkg = findUpwardFile("package.json", startingAt: cwd) {
                 return mtimeStamp(pkg)
+            }
+        }
+
+        if base == "make" {
+            for candidate in ["GNUmakefile", "makefile", "Makefile"] {
+                if let f = findUpwardFile(candidate, startingAt: cwd) {
+                    return mtimeStamp(f)
+                }
+            }
+        }
+
+        if base == "cargo" {
+            if let f = findUpwardFile("Cargo.toml", startingAt: cwd) {
+                return mtimeStamp(f)
+            }
+        }
+
+        if base == "docker-compose" || (base == "docker" && args.first == "compose") {
+            for candidate in ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"] {
+                if let f = findUpwardFile(candidate, startingAt: cwd) {
+                    return mtimeStamp(f)
+                }
+            }
+        }
+
+        if base == "just" {
+            for candidate in ["justfile", "Justfile", ".justfile"] {
+                if let f = findUpwardFile(candidate, startingAt: cwd) {
+                    return mtimeStamp(f)
+                }
             }
         }
 

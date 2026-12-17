@@ -132,6 +132,13 @@ public final class CompletionEngine: @unchecked Sendable {
             let merged = mergeFSQueries(eval.fileSystemQueries)
             let fsSuggestions = FileSystemSuggester.suggest(prefix: queryTerm, cwd: cwd, options: merged)
             collected.append(contentsOf: fsSuggestions)
+        } else if eval.isCommandArg {
+            // Specs like `xargs`, `watch`, `time` accept another command as an argument.
+            let lowerQ = queryTerm.lowercased()
+            let cmdCandidates = lowerQ.isEmpty
+                ? loadCommandCatalog()
+                : loadCommandCatalog().filter { $0.displayName.lowercased().hasPrefix(lowerQ) }
+            collected.append(contentsOf: cmdCandidates)
         } else if !eval.specFound && (queryTerm.contains("/") || queryTerm.hasPrefix(".") || queryTerm.hasPrefix("~")) {
             // Helpful local path completion fallback when typing a path for a command without a spec yet.
             let fsSuggestions = FileSystemSuggester.suggest(prefix: queryTerm, cwd: cwd, options: .filesAndFolders)
@@ -251,16 +258,30 @@ public final class CompletionEngine: @unchecked Sendable {
 
         var byName: [String: Suggestion] = [:]
 
-        // First register specs bundled with Caron with elevated priority.
-        for name in specRuntime.availableSpecNames() {
-            byName[name] = Suggestion(
-                displayName: name,
-                insertValue: name,
-                description: Self.featuredCommandDescriptions[name] ?? "Shell command",
+        // First register specs bundled with Caron with real descriptions from manifest.json.
+        for entry in specRuntime.allCommandEntries() {
+            let desc = entry.description.isEmpty
+                ? (Self.featuredCommandDescriptions[entry.name] ?? "Shell command")
+                : entry.description
+            let isCore = Self.featuredCommandDescriptions[entry.name] != nil
+            byName[entry.name] = Suggestion(
+                displayName: entry.name,
+                insertValue: entry.name,
+                description: desc,
                 kind: .command,
-                basePriority: 85,
+                basePriority: isCore ? 85 : 62,
                 appendSpace: true
             )
+            for alias in entry.aliases where byName[alias] == nil {
+                byName[alias] = Suggestion(
+                    displayName: alias,
+                    insertValue: alias,
+                    description: desc,
+                    kind: .command,
+                    basePriority: 60,
+                    appendSpace: true
+                )
+            }
         }
 
         // Also index common executables on PATH so typing command prefixes feels cohesive.
