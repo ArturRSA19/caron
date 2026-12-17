@@ -35,12 +35,14 @@ typeset -gi _CARON_SEQ=0
 typeset -g _CARON_LAST_SENT_KEY=""
 typeset -g _CARON_MENU_OPEN=0
 typeset -g _CARON_PREV_KEYMAP="main"
-typeset -g _CARON_ORIG_TAB_WIDGET=""
-typeset -g _CARON_ORIG_ENTER_WIDGET=""
-typeset -g _CARON_ORIG_UP_WIDGET=""
-typeset -g _CARON_ORIG_DOWN_WIDGET=""
-typeset -g _CARON_ORIG_ESC_WIDGET=""
-typeset -g _CARON_DISPATCHERS_INSTALLED=0
+# Kept across auto-reload: after the first load these keys are bound to Caron's dispatchers,
+# so re-capturing them would replace the user's own widgets (fzf, custom Tab...) with defaults.
+typeset -g _CARON_ORIG_TAB_WIDGET="${_CARON_ORIG_TAB_WIDGET:-}"
+typeset -g _CARON_ORIG_ENTER_WIDGET="${_CARON_ORIG_ENTER_WIDGET:-}"
+typeset -g _CARON_ORIG_UP_WIDGET="${_CARON_ORIG_UP_WIDGET:-}"
+typeset -g _CARON_ORIG_DOWN_WIDGET="${_CARON_ORIG_DOWN_WIDGET:-}"
+typeset -g _CARON_ORIG_ESC_WIDGET="${_CARON_ORIG_ESC_WIDGET:-}"
+typeset -g _CARON_DISPATCHERS_INSTALLED="${_CARON_DISPATCHERS_INSTALLED:-0}"
 typeset -g _CARON_READ_BUF=""
 typeset -gF _CARON_RETRY_AFTER=0
 
