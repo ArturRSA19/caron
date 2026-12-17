@@ -91,6 +91,10 @@ let package = Package(
             name: "IPCIntegrationTests",
             dependencies: ["IPC", "ShellIntegration", "Parser", "SpecEngine"]
         ),
+        .testTarget(
+            name: "PreferencesAndThemesTests",
+            dependencies: ["Themes", "Preferences"]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )

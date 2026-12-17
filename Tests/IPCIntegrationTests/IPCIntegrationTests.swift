@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import IPC
 import Parser
@@ -355,5 +356,290 @@ struct IPCIntegrationTests {
 
         let restored = try String(contentsOf: zshrc, encoding: .utf8)
         #expect(restored.trimmingCharacters(in: .whitespacesAndNewlines) == originalZshrc.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    @Test("All AppToShellMessage payloads serialize as compact NDJSON without spaces after colons")
+    func compactNDJSONEncoding() throws {
+        let samples: [AppToShellMessage] = [
+            .helloAck(HelloAckMessage(appVersion: "0.2.0")),
+            .menuState(MenuStateMessage(seq: 1, open: true, itemCount: 5)),
+            .apply(ApplyMessage(seq: 2, replaceStart: 0, replaceEnd: 3, insertText: "git ", newCursor: 4, keepOpen: false, acceptLine: true)),
+            .noop(NoopMessage(seq: 3, fallback: .acceptLine)),
+        ]
+        for msg in samples {
+            let line = try #require(String(data: try msg.encodeLine(), encoding: .utf8))
+            #expect(line.hasSuffix("\n"))
+            let body = line.trimmingCharacters(in: .newlines)
+            #expect(!body.contains("\n"))
+            #expect(!body.contains("\": "), "Compact JSON required by init.zsh parser: \(body)")
+        }
+    }
+
+    @Test("Interactive /bin/zsh in a real PTY activates zle -F -w menu, Tab, instant Esc, and Enter rules")
+    func interactiveZshRealPTYTest() throws {
+        let scriptURL = try #require(ShellIntegrationManager.bundledZshInitURL())
+        let sockPath = makeTempSocketPath()
+        defer { unlink(sockPath) }
+
+        let workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("caron-pty-\(UUID().uuidString)", isDirectory: true)
+        let subAlpha = workDir.appendingPathComponent("sub_alpha", isDirectory: true)
+        try FileManager.default.createDirectory(at: subAlpha, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let server = IPCServer(socketPath: sockPath)
+        let engine = CompletionEngine(frecency: FrecencyStore(fileURL: nil))
+
+        final class PTYServerState: @unchecked Sendable {
+            let lock = NSLock()
+            var lastParsed: ParsedCommand?
+            var suggestions: [Suggestion] = []
+            var selectedIndex: Int = -1
+            var receivedActions: [KeyActionKind] = []
+            var lastBuffer: String = ""
+            var sawMenuOpen = false
+        }
+        let state = PTYServerState()
+
+        try server.start { event in
+            guard case .message(let connID, let msg) = event else { return }
+            switch msg {
+            case .hello:
+                server.send(.helloAck(HelloAckMessage(appVersion: "0.2.0")), to: connID)
+            case .bufferUpdate(let upd):
+                let res = engine.complete(buffer: upd.buffer, cursor: upd.cursor, cwd: upd.cwd)
+                let typedWord = res.parsed.activeOptionValue?.valuePrefix ?? res.parsed.currentWord
+                let preselect = res.suggestions.first.map {
+                    CompletionEngine.enterShouldComplete(word: typedWord, with: $0)
+                } ?? false
+
+                state.lock.lock()
+                state.lastBuffer = upd.buffer
+                state.lastParsed = res.parsed
+                state.suggestions = res.suggestions
+                state.selectedIndex = preselect ? 0 : -1
+                if !res.suggestions.isEmpty { state.sawMenuOpen = true }
+                state.lock.unlock()
+
+                server.send(
+                    .menuState(MenuStateMessage(seq: upd.seq, open: !res.suggestions.isEmpty, itemCount: res.suggestions.count)),
+                    to: connID
+                )
+            case .keyAction(let act):
+                state.lock.lock()
+                state.receivedActions.append(act.action)
+                let parsed = state.lastParsed
+                let suggestions = state.suggestions
+                let selIdx = state.selectedIndex
+                state.lock.unlock()
+
+                switch act.action {
+                case .down:
+                    state.lock.lock()
+                    if !state.suggestions.isEmpty {
+                        state.selectedIndex = (state.selectedIndex + 1) % state.suggestions.count
+                    }
+                    state.lock.unlock()
+                case .up:
+                    state.lock.lock()
+                    if !state.suggestions.isEmpty {
+                        state.selectedIndex = state.selectedIndex > 0 ? state.selectedIndex - 1 : state.suggestions.count - 1
+                    }
+                    state.lock.unlock()
+                case .dismiss:
+                    state.lock.lock()
+                    state.selectedIndex = -1
+                    state.lock.unlock()
+                case .acceptTab:
+                    let chosen = (selIdx >= 0 && selIdx < suggestions.count) ? suggestions[selIdx] : suggestions.first
+                    if let chosen, let parsed {
+                        let patch = engine.makeInsertionPatch(for: chosen, parsed: parsed)
+                        server.send(
+                            .apply(ApplyMessage(
+                                seq: act.seq,
+                                replaceStart: patch.replaceStart,
+                                replaceEnd: patch.replaceEnd,
+                                insertText: patch.insertText,
+                                newCursor: patch.newCursor,
+                                keepOpen: patch.keepOpen
+                            )),
+                            to: connID
+                        )
+                    } else {
+                        server.send(.noop(NoopMessage(seq: act.seq, fallback: .completeWord)), to: connID)
+                    }
+                case .acceptEnter:
+                    let chosen = (selIdx >= 0 && selIdx < suggestions.count) ? suggestions[selIdx] : nil
+                    if let chosen, let parsed {
+                        let patch = engine.makeInsertionPatch(for: chosen, parsed: parsed)
+                        server.send(
+                            .apply(ApplyMessage(
+                                seq: act.seq,
+                                replaceStart: patch.replaceStart,
+                                replaceEnd: patch.replaceEnd,
+                                insertText: patch.insertText,
+                                newCursor: patch.newCursor,
+                                keepOpen: false,
+                                acceptLine: true
+                            )),
+                            to: connID
+                        )
+                    } else {
+                        server.send(.noop(NoopMessage(seq: act.seq, fallback: .acceptLine)), to: connID)
+                    }
+                }
+            default:
+                break
+            }
+        }
+        defer { server.stop() }
+
+        // Open a real POSIX PTY so ZLE and `zle -F -w` execute identically to Terminal.app / iTerm2.
+        var masterFD: Int32 = -1
+        var slaveFD: Int32 = -1
+        var winSize = winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)
+        guard openpty(&masterFD, &slaveFD, nil, nil, &winSize) == 0 else {
+            Issue.record("openpty failed with errno \(errno)")
+            return
+        }
+        defer {
+            close(masterFD)
+        }
+        let flags = fcntl(masterFD, F_GETFL, 0)
+        _ = fcntl(masterFD, F_SETFL, flags | O_NONBLOCK)
+
+        // Create a temporary ZDOTDIR with a minimal .zshrc loading Caron's init.zsh.
+        let zdotdir = workDir.appendingPathComponent("zdot", isDirectory: true)
+        try FileManager.default.createDirectory(at: zdotdir, withIntermediateDirectories: true)
+        let zshrcContent = """
+        PROMPT='READY> '
+        KEYTIMEOUT=40
+        source "\(scriptURL.path)"
+        """
+        try zshrcContent.write(to: zdotdir.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+
+        let slaveHandle = FileHandle(fileDescriptor: slaveFD, closeOnDealloc: true)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = ["-i"]
+        proc.currentDirectoryURL = workDir
+        proc.environment = [
+            "ZDOTDIR": zdotdir.path,
+            "CARON_SOCKET": sockPath,
+            "TERM": "xterm-256color",
+            "HOME": workDir.path,
+            "PATH": "/usr/bin:/bin",
+        ]
+        proc.standardInput = slaveHandle
+        proc.standardOutput = slaveHandle
+        proc.standardError = slaveHandle
+        try proc.run()
+        defer {
+            if proc.isRunning { proc.terminate() }
+            proc.waitUntilExit()
+        }
+
+        // Helpers to read/write the real PTY master FD.
+        var transcript = ""
+        func pumpOutput(timeoutMs: Int32) {
+            let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while Date() < deadline {
+                let rem = Int32(max(1, deadline.timeIntervalSinceNow * 1000.0))
+                var pfd = pollfd(fd: masterFD, events: Int16(POLLIN), revents: 0)
+                if poll(&pfd, 1, min(rem, 25)) > 0 {
+                    let n = read(masterFD, &buf, buf.count)
+                    if n > 0, let str = String(bytes: buf[0..<n], encoding: .utf8) {
+                        transcript.append(str)
+                    }
+                }
+            }
+        }
+
+        func waitUntil(timeoutSec: Double = 2.0, _ predicate: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(timeoutSec)
+            while Date() < deadline {
+                pumpOutput(timeoutMs: 25)
+                if predicate() { return true }
+            }
+            return predicate()
+        }
+
+        func sendKeys(_ str: String) {
+            let bytes = Array(str.utf8)
+            _ = bytes.withUnsafeBytes { ptr in
+                write(masterFD, ptr.baseAddress, bytes.count)
+            }
+        }
+
+        // Wait for initial interactive prompt (`READY> `).
+        #expect(waitUntil { transcript.contains("READY> ") }, "Interactive zsh never printed prompt: \(transcript)")
+
+        // 1. Type `git st`, wait for server to receive bufferUpdate & open menu via `zle -F -w`.
+        sendKeys("git st")
+        #expect(waitUntil {
+            state.lock.lock()
+            defer { state.lock.unlock() }
+            return state.lastBuffer == "git st" && state.sawMenuOpen
+        })
+        pumpOutput(timeoutMs: 80)
+
+        // 2. Press Tab -> `zle -F -w` switched keymap to `caron-menu`, so Caron intercepts Tab and completes `git status `.
+        sendKeys("\t")
+        #expect(waitUntil {
+            state.lock.lock()
+            defer { state.lock.unlock() }
+            return state.receivedActions.contains(.acceptTab)
+        })
+        pumpOutput(timeoutMs: 80)
+
+        // 3. Open menu again on `git `, then press lone Esc -> instant dismiss (< 200ms thanks to KEYTIMEOUT=1 in precmd).
+        sendKeys("\u{15}") // Ctrl-U clear line
+        pumpOutput(timeoutMs: 60)
+        sendKeys("git ")
+        #expect(waitUntil {
+            state.lock.lock()
+            defer { state.lock.unlock() }
+            return state.lastBuffer == "git "
+        })
+        pumpOutput(timeoutMs: 80)
+        let escStart = CFAbsoluteTimeGetCurrent()
+        sendKeys("\u{1B}") // Esc
+        #expect(waitUntil(timeoutSec: 0.35) {
+            state.lock.lock()
+            defer { state.lock.unlock() }
+            return state.receivedActions.contains(.dismiss)
+        })
+        let escElapsedMs = (CFAbsoluteTimeGetCurrent() - escStart) * 1000.0
+        #expect(escElapsedMs < 250.0, "Expected instant Esc with KEYTIMEOUT=1, got \(escElapsedMs)ms")
+
+        // 4. Clear line, verify empty buffer + Up arrow does NOT send `up` to Caron (history stays native).
+        sendKeys("\u{15}")
+        pumpOutput(timeoutMs: 60)
+        sendKeys("\u{1B}[A")
+        pumpOutput(timeoutMs: 80)
+        state.lock.lock()
+        let sawSpuriousUp = state.receivedActions.contains(.up)
+        state.lock.unlock()
+        #expect(!sawSpuriousUp, "Up arrow on empty buffer must not be intercepted by Caron")
+
+        // 5. Enter rule with pre-selection: type `cd sub` + Enter -> completes `sub_alpha/` AND executes `cd`!
+        sendKeys("\u{15}cd sub")
+        #expect(waitUntil {
+            state.lock.lock()
+            defer { state.lock.unlock() }
+            return state.lastBuffer == "cd sub" && state.selectedIndex == 0
+        })
+        pumpOutput(timeoutMs: 80)
+        sendKeys("\r")
+        pumpOutput(timeoutMs: 120)
+
+        // Verify shell's real PWD is now inside `sub_alpha`, and check KEYTIMEOUT restored during command execution.
+        sendKeys("echo PWD_IS:$PWD:KT:$KEYTIMEOUT\r")
+        #expect(waitUntil { transcript.contains("PWD_IS:") && transcript.contains("/sub_alpha:KT:40") },
+                "Expected cd sub + Enter to enter sub_alpha and restore KEYTIMEOUT=40 in preexec; transcript:\n\(transcript)")
+
+        sendKeys("exit\r")
+        pumpOutput(timeoutMs: 100)
     }
 }

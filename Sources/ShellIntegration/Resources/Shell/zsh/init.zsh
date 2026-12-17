@@ -36,6 +36,11 @@ typeset -g _CARON_LAST_SENT_KEY=""
 typeset -g _CARON_MENU_OPEN=0
 typeset -g _CARON_PREV_KEYMAP="main"
 typeset -g _CARON_ORIG_TAB_WIDGET=""
+typeset -g _CARON_ORIG_ENTER_WIDGET=""
+typeset -g _CARON_ORIG_UP_WIDGET=""
+typeset -g _CARON_ORIG_DOWN_WIDGET=""
+typeset -g _CARON_ORIG_ESC_WIDGET=""
+typeset -g _CARON_DISPATCHERS_INSTALLED=0
 typeset -g _CARON_READ_BUF=""
 typeset -gF _CARON_RETRY_AFTER=0
 
@@ -218,6 +223,47 @@ _caron_write_line() {
   return 0
 }
 
+# Install thin first-keystroke dispatchers lazily on the first prompt (after all user plugins
+# such as ng completion, fzf, and zsh-history-substring-search have registered their bindings).
+# Why: zsh's getkeymapcmd() captures `curkeymap` before select(), so when `zle -F -w` switches to
+# `caron-menu` while idle, the very first keypress after the popup opens is still dispatched via
+# `main`. Checking `_CARON_MENU_OPEN` ensures the first Tab/Enter/↑/↓/Esc works immediately while
+# delegating transparently to the user's original widgets whenever the menu is closed.
+_caron_capture_binding() {
+  local km="$1" seq="$2" fallback="$3"
+  local binding
+  binding="$(bindkey -M "$km" "$seq" 2>/dev/null)"
+  local widget="${binding##* }"
+  if [[ -z "$widget" || "$widget" == _caron_* || "$widget" == "undefined-key" ]]; then
+    REPLY="$fallback"
+  else
+    REPLY="$widget"
+  fi
+}
+
+_caron_install_dispatchers() {
+  (( _CARON_DISPATCHERS_INSTALLED == 1 )) && return 0
+  [[ -o interactive ]] || return 0
+
+  local km="main"
+  _caron_capture_binding "$km" '^I'   "expand-or-complete"; _CARON_ORIG_TAB_WIDGET="$REPLY"
+  _caron_capture_binding "$km" '^M'   "accept-line";        _CARON_ORIG_ENTER_WIDGET="$REPLY"
+  _caron_capture_binding "$km" '^[[A' "up-line-or-history"; _CARON_ORIG_UP_WIDGET="$REPLY"
+  _caron_capture_binding "$km" '^[[B' "down-line-or-history"; _CARON_ORIG_DOWN_WIDGET="$REPLY"
+  _caron_capture_binding "$km" '^['   "";                   _CARON_ORIG_ESC_WIDGET="$REPLY"
+
+  bindkey -M "$km" '^[[A' _caron_dispatch_up
+  bindkey -M "$km" '^[OA' _caron_dispatch_up
+  bindkey -M "$km" '^[[B' _caron_dispatch_down
+  bindkey -M "$km" '^[OB' _caron_dispatch_down
+  bindkey -M "$km" '^I'   _caron_dispatch_tab
+  bindkey -M "$km" '^M'   _caron_dispatch_enter
+  bindkey -M "$km" '^J'   _caron_dispatch_enter
+  bindkey -M "$km" '^['   _caron_dispatch_escape
+
+  _CARON_DISPATCHERS_INSTALLED=1
+}
+
 _caron_open_menu() {
   # Never open the popup menu on an empty or whitespace-only BUFFER (keeps history ↑/↓ intact).
   if [[ -z "${BUFFER//[[:space:]]/}" ]]; then
@@ -231,12 +277,9 @@ _caron_open_menu() {
       _CARON_PREV_KEYMAP="$cur_km"
     fi
 
-    # Capture user's existing Tab binding dynamically (compatible with compinit, ng completion, fzf, etc.).
     if [[ -z "$_CARON_ORIG_TAB_WIDGET" ]]; then
-      local binding
-      binding="$(bindkey -M "${_CARON_PREV_KEYMAP}" '^I' 2>/dev/null)"
-      _CARON_ORIG_TAB_WIDGET="${binding##* }"
-      [[ -z "$_CARON_ORIG_TAB_WIDGET" || "$_CARON_ORIG_TAB_WIDGET" == _caron_* ]] && _CARON_ORIG_TAB_WIDGET="expand-or-complete"
+      _caron_capture_binding "${_CARON_PREV_KEYMAP}" '^I' "expand-or-complete"
+      _CARON_ORIG_TAB_WIDGET="$REPLY"
     fi
 
     # Clone active keymap into temporary `caron-menu` and override only ↑ ↓ Tab Enter Esc.
@@ -429,24 +472,68 @@ _caron_wait_for_reply() {
   return 1
 }
 
-# MARK: - ZLE Widgets for Temporary Menu Keymap
+# MARK: - ZLE Widgets for Temporary Menu Keymap & First-Keystroke Dispatchers
+
+_caron_dispatch_up() {
+  if (( _CARON_MENU_OPEN == 1 )) && [[ -n "${BUFFER//[[:space:]]/}" ]]; then
+    _caron_key_up
+  else
+    _caron_close_menu
+    zle "${_CARON_ORIG_UP_WIDGET:-up-line-or-history}"
+  fi
+}
+
+_caron_dispatch_down() {
+  if (( _CARON_MENU_OPEN == 1 )) && [[ -n "${BUFFER//[[:space:]]/}" ]]; then
+    _caron_key_down
+  else
+    _caron_close_menu
+    zle "${_CARON_ORIG_DOWN_WIDGET:-down-line-or-history}"
+  fi
+}
+
+_caron_dispatch_tab() {
+  if (( _CARON_MENU_OPEN == 1 )) && [[ -n "${BUFFER//[[:space:]]/}" ]]; then
+    _caron_key_tab
+  else
+    _caron_close_menu
+    zle "${_CARON_ORIG_TAB_WIDGET:-expand-or-complete}"
+  fi
+}
+
+_caron_dispatch_enter() {
+  if (( _CARON_MENU_OPEN == 1 )) && [[ -n "${BUFFER//[[:space:]]/}" ]]; then
+    _caron_key_enter
+  else
+    _caron_close_menu
+    zle "${_CARON_ORIG_ENTER_WIDGET:-accept-line}"
+  fi
+}
+
+_caron_dispatch_escape() {
+  if (( _CARON_MENU_OPEN == 1 )); then
+    _caron_key_escape
+  elif [[ -n "$_CARON_ORIG_ESC_WIDGET" ]]; then
+    zle "$_CARON_ORIG_ESC_WIDGET"
+  fi
+}
 
 _caron_key_up() {
-  if [[ -z "${BUFFER//[[:space:]]/}" ]]; then
+  if (( _CARON_MENU_OPEN == 0 )) || [[ -z "${BUFFER//[[:space:]]/}" ]]; then
     _caron_close_menu
-    zle up-line-or-history
+    zle "${_CARON_ORIG_UP_WIDGET:-up-line-or-history}"
     return
   fi
-  _caron_send_key_action "up" || { _caron_close_menu; zle up-line-or-history; }
+  _caron_send_key_action "up" || { _caron_close_menu; zle "${_CARON_ORIG_UP_WIDGET:-up-line-or-history}"; }
 }
 
 _caron_key_down() {
-  if [[ -z "${BUFFER//[[:space:]]/}" ]]; then
+  if (( _CARON_MENU_OPEN == 0 )) || [[ -z "${BUFFER//[[:space:]]/}" ]]; then
     _caron_close_menu
-    zle down-line-or-history
+    zle "${_CARON_ORIG_DOWN_WIDGET:-down-line-or-history}"
     return
   fi
-  _caron_send_key_action "down" || { _caron_close_menu; zle down-line-or-history; }
+  _caron_send_key_action "down" || { _caron_close_menu; zle "${_CARON_ORIG_DOWN_WIDGET:-down-line-or-history}"; }
 }
 
 _caron_key_escape() {
@@ -455,6 +542,11 @@ _caron_key_escape() {
 }
 
 _caron_key_tab() {
+  if (( _CARON_MENU_OPEN == 0 )) || [[ -z "${BUFFER//[[:space:]]/}" ]]; then
+    _caron_close_menu
+    zle "${_CARON_ORIG_TAB_WIDGET:-expand-or-complete}"
+    return
+  fi
   if ! _caron_send_key_action "acceptTab"; then
     _caron_close_menu
     zle "${_CARON_ORIG_TAB_WIDGET:-expand-or-complete}"
@@ -486,9 +578,14 @@ _caron_key_tab() {
 }
 
 _caron_key_enter() {
+  if (( _CARON_MENU_OPEN == 0 )) || [[ -z "${BUFFER//[[:space:]]/}" ]]; then
+    _caron_close_menu
+    zle "${_CARON_ORIG_ENTER_WIDGET:-accept-line}"
+    return
+  fi
   if ! _caron_send_key_action "acceptEnter"; then
     _caron_close_menu
-    zle accept-line
+    zle "${_CARON_ORIG_ENTER_WIDGET:-accept-line}"
     return
   fi
 
@@ -504,7 +601,7 @@ _caron_key_enter() {
       _caron_json_get_literal "$reply_line" "acceptLine"
       if [[ "$REPLY" == "true" ]]; then
         _caron_close_menu
-        zle accept-line
+        zle "${_CARON_ORIG_ENTER_WIDGET:-accept-line}"
       fi
       return
     fi
@@ -513,17 +610,22 @@ _caron_key_enter() {
     fb="$REPLY"
     _caron_close_menu
     if [[ "$fb" == "acceptLine" ]]; then
-      zle accept-line
+      zle "${_CARON_ORIG_ENTER_WIDGET:-accept-line}"
     fi
     return
   fi
 
   _caron_close_menu
-  zle accept-line
+  zle "${_CARON_ORIG_ENTER_WIDGET:-accept-line}"
 }
 
 if [[ -o interactive ]]; then
   zle -N _caron_on_fd_readable
+  zle -N _caron_dispatch_up
+  zle -N _caron_dispatch_down
+  zle -N _caron_dispatch_tab
+  zle -N _caron_dispatch_enter
+  zle -N _caron_dispatch_escape
   zle -N _caron_key_up
   zle -N _caron_key_down
   zle -N _caron_key_escape
@@ -573,6 +675,7 @@ _caron_precmd() {
       return
     fi
   fi
+  _caron_install_dispatchers
   _caron_close_menu
   KEYTIMEOUT="${CARON_KEYTIMEOUT:-1}"
   _CARON_LAST_SENT_KEY=""

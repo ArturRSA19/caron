@@ -154,17 +154,9 @@ public enum SuggestionRanker {
         limit: Int = 50
     ) -> [Suggestion] {
         let trimmedQuery = query
-        let effectiveQueryIsEmpty: Bool
-        if trimmedQuery.isEmpty {
-            effectiveQueryIsEmpty = true
-        } else if trimmedQuery.hasSuffix("/") {
-            effectiveQueryIsEmpty = suggestions.allSatisfy { $0.kind == .file || $0.kind == .folder }
-        } else {
-            effectiveQueryIsEmpty = false
-        }
-
         var ranked: [Suggestion] = []
         ranked.reserveCapacity(suggestions.count)
+        var hasNonEmptyEffectiveQuery = false
 
         for var item in suggestions {
             // Hidden suggestions only surface when the user begins typing them.
@@ -213,6 +205,7 @@ public enum SuggestionRanker {
                 continue
             }
 
+            hasNonEmptyEffectiveQuery = true
             item.matchedRanges = match.matchedRanges
             item.score = match.score + effectiveBasePriority + freqBonus
             ranked.append(item)
@@ -237,7 +230,7 @@ public enum SuggestionRanker {
             }
             // When nothing has been typed yet (e.g. `cd `, `ls `, `cd Documents/`, `git `),
             // preserve pure priority + alphabetical order instead of sorting shorter names first.
-            if !effectiveQueryIsEmpty && lhs.displayName.count != rhs.displayName.count {
+            if hasNonEmptyEffectiveQuery && lhs.displayName.count != rhs.displayName.count {
                 return lhs.displayName.count < rhs.displayName.count
             }
             return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending

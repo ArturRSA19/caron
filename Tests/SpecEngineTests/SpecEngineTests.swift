@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Parser
 import SpecEngine
@@ -244,5 +245,140 @@ struct SpecEngineTests {
         }
         let boosted = SuggestionRanker.rank(suggestions: items, query: "ch", command: "git", frecency: frecency)
         #expect(boosted.first?.displayName == "cherry-pick")
+    }
+
+    // MARK: - Phase 2 Tests
+
+    @Test("Full withfig/autocomplete pack exposes 700+ specs and excludes proprietary Fig/Q/CW specs")
+    func fullWithfigSpecCatalogAndExclusions() {
+        let runtime = JSSpecRuntime()
+        let entries = runtime.allCommandEntries()
+        #expect(entries.count >= 700, "Expected 700+ specs, got \(entries.count)")
+
+        let names = Set(entries.map(\.name))
+        for expected in ["git", "npm", "cd", "ls", "docker", "kubectl", "brew", "cargo", "python3", "make", "aws", "az", "dotnet", "gh", "go", "yarn", "pnpm"] {
+            #expect(names.contains(expected), "Missing expected spec: \(expected)")
+        }
+        for excluded in ["fig", "figterm", "cw", "q", "kiro", "example"] {
+            #expect(!names.contains(excluded), "Excluded spec should not be bundled: \(excluded)")
+        }
+    }
+
+    @Test("Popular specs, dynamic loadSpec, versioned specs, and make generator work in JavaScriptCore")
+    func broadSpecCoverageAndDynamicLoadSpec() throws {
+        let engine = CompletionEngine(frecency: FrecencyStore(fileURL: nil))
+
+        // Standard popular CLI specs
+        let docker = engine.complete(buffer: "docker ", cursor: 7, cwd: "/tmp")
+        #expect(docker.suggestions.contains { $0.displayName == "run" })
+        #expect(docker.suggestions.contains { $0.displayName == "build" })
+
+        let kubectl = engine.complete(buffer: "kubectl ", cursor: 8, cwd: "/tmp")
+        #expect(kubectl.suggestions.contains { $0.displayName == "get" })
+        #expect(kubectl.suggestions.contains { $0.displayName == "apply" })
+
+        let brew = engine.complete(buffer: "brew ", cursor: 5, cwd: "/tmp")
+        #expect(brew.suggestions.contains { $0.displayName == "install" })
+
+        let cargo = engine.complete(buffer: "cargo ", cursor: 6, cwd: "/tmp")
+        #expect(cargo.suggestions.contains { $0.displayName == "build" })
+        #expect(cargo.suggestions.contains { $0.displayName == "test" })
+
+        // Dynamic `loadSpec` (`dotnet new ` -> `dotnet/dotnet-new`, `aws s3 ` -> `aws/s3`)
+        let dotnetNew = engine.complete(buffer: "dotnet new -", cursor: 12, cwd: "/tmp")
+        #expect(!dotnetNew.suggestions.isEmpty)
+
+        let awsS3 = engine.complete(buffer: "aws s3 ", cursor: 7, cwd: "/tmp")
+        #expect(awsS3.suggestions.contains { $0.displayName == "cp" || $0.displayName == "ls" || $0.displayName == "sync" })
+
+        // Versioned spec (`az` -> `createVersionedSpec("az", ["2.53.0"])`)
+        let az = engine.complete(buffer: "az ", cursor: 3, cwd: "/tmp")
+        #expect(!az.suggestions.isEmpty)
+
+        // Dynamic generator for `make` using a real local Makefile
+        let makeDir = try makeTempDir(prefix: "caron-make-test")
+        defer { try? FileManager.default.removeItem(at: makeDir) }
+        try "build:\n\techo building\ntest:\n\techo testing\nrelease:\n\techo releasing\n"
+            .write(to: makeDir.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
+        let makeRes = engine.complete(buffer: "make ", cursor: 5, cwd: makeDir.path)
+        let makeNames = makeRes.suggestions.map(\.displayName)
+        #expect(makeNames.contains("build"))
+        #expect(makeNames.contains("test"))
+        #expect(makeNames.contains("release"))
+    }
+
+    @Test("git subcommands without a typed prefix prioritize everyday commands over mv and rm")
+    func gitCommonSubcommandsOrderedFirst() {
+        let engine = CompletionEngine(frecency: FrecencyStore(fileURL: nil))
+        let res = engine.complete(buffer: "git ", cursor: 4, cwd: "/tmp")
+        let topNames = Array(res.suggestions.prefix(10).map(\.displayName))
+        #expect(topNames.prefix(6).elementsEqual(["status", "commit", "push", "pull", "checkout", "add"]))
+        #expect(!topNames.contains("mv"))
+        #expect(!topNames.contains("rm"))
+    }
+
+    @Test("Folders and files sort alphabetically (folders first) when nothing is typed yet")
+    func foldersAndFilesAlphabeticalOrder() throws {
+        let dir = try makeTempDir(prefix: "caron-order-test")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Deliberately pick short late-alphabet names (`z.txt`, `to/`) and long early-alphabet names
+        // (`AlphaProject/`, `apple-notes.md`) to ensure alphabetical order beats string length.
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("zeta"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("AlphaProject"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("to"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("AlphaProject/beta"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("AlphaProject/alpha-sub"), withIntermediateDirectories: true)
+        try "x".write(to: dir.appendingPathComponent("z.txt"), atomically: true, encoding: .utf8)
+        try "x".write(to: dir.appendingPathComponent("apple-notes.md"), atomically: true, encoding: .utf8)
+        try "x".write(to: dir.appendingPathComponent("b.md"), atomically: true, encoding: .utf8)
+
+        let engine = CompletionEngine(frecency: FrecencyStore(fileURL: nil))
+
+        let cdRes = engine.complete(buffer: "cd ", cursor: 3, cwd: dir.path)
+        #expect(cdRes.suggestions.map(\.displayName) == ["AlphaProject/", "to/", "zeta/"])
+
+        let lsRes = engine.complete(buffer: "ls ", cursor: 3, cwd: dir.path)
+        let lsPaths = lsRes.suggestions.filter { $0.kind == .folder || $0.kind == .file }
+        #expect(lsPaths.map(\.displayName) == [
+            "AlphaProject/", "to/", "zeta/",
+            "apple-notes.md", "b.md", "z.txt",
+        ])
+        // Folders and files must also precede optional flags when nothing is typed yet.
+        #expect(Array(lsRes.suggestions.prefix(6).map(\.displayName)) == [
+            "AlphaProject/", "to/", "zeta/",
+            "apple-notes.md", "b.md", "z.txt",
+        ])
+
+        // Nested directory with trailing `/` (nothing typed after `/`) also sorts alphabetically.
+        let nestedRes = engine.complete(buffer: "cd AlphaProject/", cursor: 16, cwd: dir.path)
+        #expect(nestedRes.suggestions.map(\.displayName) == ["alpha-sub/", "beta/"])
+    }
+
+    @Test("FileSystemSuggester reads macOS Finder color tags from extended attributes")
+    func finderColorTagsReadFromXattr() throws {
+        let dir = try makeTempDir(prefix: "caron-tags-test")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let taggedFolder = dir.appendingPathComponent("TaggedFolder")
+        try FileManager.default.createDirectory(at: taggedFolder, withIntermediateDirectories: true)
+
+        let plistData = try PropertyListSerialization.data(
+            fromPropertyList: ["Work\n4", "Urgent\n6"],
+            format: .binary,
+            options: 0
+        )
+        let rc = plistData.withUnsafeBytes { raw in
+            setxattr(taggedFolder.path, "com.apple.metadata:_kMDItemUserTags", raw.baseAddress, raw.count, 0, 0)
+        }
+        #expect(rc == 0)
+
+        let suggestions = FileSystemSuggester.suggest(prefix: "", cwd: dir.path, options: .foldersOnly)
+        let folder = try #require(suggestions.first(where: { $0.displayName == "TaggedFolder/" }))
+        #expect(folder.fileURL?.standardizedFileURL == taggedFolder.standardizedFileURL)
+        #expect(folder.finderTags == [
+            FinderTag(name: "Work", colorIndex: 4),
+            FinderTag(name: "Urgent", colorIndex: 6),
+        ])
     }
 }
