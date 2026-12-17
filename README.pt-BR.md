@@ -12,20 +12,21 @@ O **Caron** é um aplicativo leve de barra de menus para macOS escrito em Swift 
 
 ---
 
-## Recursos (Fase 1 — MVP)
+## Recursos
 
-- **Visual nativo do macOS:** `NSPanel` sem borda e não ativante (nunca rouba o foco do terminal) com blur nativo (`NSVisualEffectView`), cantos arredondados e troca automática entre modo claro e escuro do macOS (4 temas originais incluídos: `Caron Mist`, `Caron Slate`, `Caron Ink`, `Caron Aurora`).
-- **Integração Zsh sem travamentos:** Usa os módulos nativos `zsh/net/socket`, `zsh/system`, `zsh/zselect` e `zle -F` sobre um Unix domain socket privado do usuário (`$TMPDIR/caron.sock`, com fallback para `/tmp/caron-<uid>/ipc.sock` caso `$TMPDIR` exceda 104 bytes). Se o app não estiver rodando, o shell funciona normalmente sem erros nem atrasos.
+- **Visual nativo do macOS:** `NSPanel` `.floating` sem borda e não ativante (nunca rouba o foco do terminal) com blur nativo (`NSVisualEffectView`), cantos arredondados e troca automática entre modo claro e escuro do macOS com 4 temas originais em JSON (`Caron Mist`, `Caron Slate`, `Caron Ink`, `Caron Aurora`).
+- **Janela de Preferências em SwiftUI (`⌘,`):** Editor ao vivo de cores, fonte, raio, largura, altura de linha, opacidade e blur com pré-visualização interativa do overlay real; duplicação/reset de temas JSON personalizados; atalhos e ajuste de `CARON_KEYTIMEOUT`; terminais habilitados; e ativar/desativar por comando nos 716 comandos disponíveis.
+- **Integração Zsh sem travamentos e com auto-reload:** Usa os módulos nativos `zsh/net/socket`, `zsh/system`, `zsh/zselect` e `zle -F -w` sobre um Unix domain socket privado (`$TMPDIR/caron.sock`, com fallback para `/tmp/caron-<uid>/ipc.sock` caso `$TMPDIR` exceda 104 bytes). Recarrega automaticamente no `precmd` quando `init.zsh` é atualizado, ajusta `KEYTIMEOUT` no `precmd` para `Esc` instantâneo (~10 ms) e restaura no `preexec`. Se o app não estiver rodando, o shell funciona normalmente sem erros nem atrasos.
 - **Navegação previsível no teclado:**
-  - O keymap temporário `caron-menu` só é ativado quando o menu está aberto.
   - Com o `BUFFER` vazio, o menu **nunca abre**, preservando `↑`/`↓` para navegar o histórico do shell.
-  - `Tab` aceita a sugestão destacada.
-  - `Enter` só aceita se você tiver navegado explicitamente com `↑`/`↓` naquele menu; caso contrário, fecha o menu e executa a linha normalmente.
-  - **O Caron nunca executa comandos** — apenas insere texto escapado com segurança no `BUFFER`.
-- **Specs reais do `withfig/autocomplete` no JavaScriptCore:** Executa specs JavaScript compiladas para `git`, `npm`, `cd` e `ls` localmente no Apple `JavaScriptCore`, com bloqueio estrito de comandos de rede nos generators, timeout e cache invalidado por `mtime`/TTL (`git push origin ` lista branches locais em < 100 ms).
+  - `Tab` completa o item destacado (ou o primeiro item) sem executar a linha.
+  - `Enter` completa o item destacado e deixa o Zsh executar a linha (`acceptLine`); a 1ª sugestão só vem pré-selecionada quando completa uma palavra parcial (`cd doc` → `cd Documents/`). Sem destaque (ex.: `cd ` ou `cd Documents/`), `Enter` executa exatamente o que foi digitado.
+  - `Esc` fecha o menu na hora.
+- **Biblioteca completa do `withfig/autocomplete` no JavaScriptCore:** Empacota 1.468 specs compiladas (716 comandos raiz + aliases e sub-specs dinâmicas via `loadSpec`/`createVersionedSpec` para `git`, `npm`, `docker`, `kubectl`, `brew`, `cargo`, `aws`, `az`, `gcloud`, `dotnet`, `make`, `cd`, `ls`, etc.) num arquivo memory-mapped de 8,2 MB (`caron-specs.pack`). Suporta generators `script` + `postProcess`/`splitOn`, `async custom`, `generateSpec` e `filepaths`/`keyValue`/`valueList` com bloqueio estrito de comandos de rede, timeout e cache invalidado por `mtime`/TTL.
+- **Ordenação inteligente:** Subcomandos mais usados do `git` (`status`, `commit`, `push`, `pull`, `checkout`, `add`...) aparecem no topo em `git `; pastas e arquivos ficam em ordem alfabética (com pastas primeiro) quando nada foi digitado ainda; nomes de comando são filtrados apenas por prefixo; além de ranking por prefixo + fuzzy + frequência local.
 - **Escaping seguro para Zsh:** Escapa espaços, aspas, `$`, `` ` ``, `(`, `)`, `&`, `;`, `*`, `?`, `~` no meio de nomes e preserva Unicode (acentos, CJK, emojis) intactos.
-- **Ícones e tags do Finder:** Usa `NSWorkspace.shared.icon(forFile:)` para preservar ícones e cores personalizados das pastas no Finder, além de exibir as tags coloridas do Finder e SF Symbols para subcomandos, flags, branches, remotes e scripts.
-- **Terminais suportados (Fase 1):** `Terminal.app` e `iTerm2` via Accessibility API (`AXUIElement` + `kAXBoundsForRangeParameterizedAttribute`), com fallback geométrico (frame da janela + linha/coluna + tamanho da fonte).
+- **Ícones e tags do Finder:** Usa `NSWorkspace.shared.icon(forFile:)` em resolução Retina (preservando ícones e cores personalizados das pastas no Finder com atualização automática por `mtime`), além de exibir as tags coloridas do Finder e SF Symbols para subcomandos, flags, branches, remotes e scripts.
+- **Terminais suportados:** `Terminal.app` e `iTerm2` via Accessibility API (`AXUIElement` + `kAXBoundsForRangeParameterizedAttribute`), com fallback geométrico (frame da janela + linha/coluna + tamanho da fonte).
 
 ---
 
@@ -127,7 +128,7 @@ Desfazer tudo de forma limpa (cria backup, remove o bloco do `~/.zshrc` e apaga 
 
 ## Como Criar Temas
 
-Os temas são arquivos JSON simples. Salve um arquivo `.json` em `~/Library/Application Support/Caron/Themes/` e reinicie o Caron:
+Você pode editar qualquer tema visualmente em **Caron → Preferences… → Themes** com pré-visualização ao vivo, duplicar um tema padrão para criar um JSON personalizado, ou salvar um arquivo `.json` diretamente em `~/Library/Application Support/Caron/Themes/`:
 
 ```json
 {
@@ -173,11 +174,11 @@ Contribuições são muito bem-vindas! Ao enviar PRs:
 1. Mantenha tudo 100% local (sem chamadas de rede nem telemetria).
 2. Adicione testes para alterações no parser, escaping, motor de specs ou protocolo IPC (`swift test`).
 3. Garanta compilação limpa em Swift 6 com concorrência estrita.
-4. Para recompilar specs do `withfig/autocomplete`: `node Scripts/compile-specs.mjs <pasta-src-withfig> Sources/SpecEngine/Resources/Specs <spec...>`.
+4. Para recompilar todas as specs do `withfig/autocomplete`: `node Scripts/compile-specs.mjs <pasta-src-withfig> Sources/SpecEngine/Resources/Specs --all`.
 
 ---
 
 ## Licença e Atribuição
 
 - O Caron é distribuído sob a **Licença MIT** — veja [LICENSE](LICENSE).
-- As especificações de autocomplete (`git`, `npm`, `cd`, `ls`) são compiladas do projeto open source [`withfig/autocomplete`](https://github.com/withfig/autocomplete) sob a **Licença MIT** (Copyright (c) 2021 Hercules Labs Inc.) — veja [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+- As especificações de autocomplete (`Sources/SpecEngine/Resources/Specs/caron-specs.pack`) são compiladas do projeto open source [`withfig/autocomplete`](https://github.com/withfig/autocomplete) sob a **Licença MIT** (Copyright (c) 2021 Hercules Labs Inc.) — veja [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

@@ -12,20 +12,21 @@ Caron is a lightweight macOS menu bar application written in Swift 6 that render
 
 ---
 
-## Features (Phase 1 — MVP)
+## Features
 
-- **Native macOS UI:** Borderless, non-activating `NSPanel` with `NSVisualEffectView` blur, rounded corners, and automatic macOS Light/Dark theme switching (`Caron Mist`, `Caron Slate`, `Caron Ink`, `Caron Aurora`).
-- **Zsh Integration (Zero-Block):** Uses Zsh's native `zsh/net/socket`, `zsh/system`, `zsh/zselect`, and `zle -F` modules over a user-private Unix domain socket (`$TMPDIR/caron.sock`, falling back to `/tmp/caron-<uid>/ipc.sock` if `$TMPDIR` exceeds 104 bytes). If Caron is not running, Zsh works normally with zero errors or delay.
+- **Native macOS UI:** Borderless, non-activating `.floating` `NSPanel` with `NSVisualEffectView` blur, rounded corners, and automatic macOS Light/Dark theme switching across 4 original JSON themes (`Caron Mist`, `Caron Slate`, `Caron Ink`, `Caron Aurora`).
+- **SwiftUI Preferences Window (`⌘,`):** Live theme color, font, radius, width, opacity, and blur editor paired with an interactive live preview of the real overlay; custom JSON theme duplication/reset; shortcuts & `CARON_KEYTIMEOUT` settings; per-terminal toggles; and per-command enable/disable across all 716 specs.
+- **Zsh Integration (Zero-Block & Auto-Reload):** Uses Zsh's native `zsh/net/socket`, `zsh/system`, `zsh/zselect`, and `zle -F -w` modules over a user-private Unix domain socket (`$TMPDIR/caron.sock`, falling back to `/tmp/caron-<uid>/ipc.sock` if `$TMPDIR` exceeds 104 bytes). Auto-reloads in `precmd` when `init.zsh` updates, lowers `KEYTIMEOUT` in `precmd` for instant `Esc` (~10 ms) and restores it in `preexec`. If Caron is not running, Zsh works normally with zero errors or delay.
 - **IDE-Style Key Handling:**
-  - Temporary `caron-menu` keymap activates **only** when the popup is visible.
   - Empty `BUFFER` never opens the menu, keeping `↑`/`↓` shell history navigation untouched.
-  - `Tab` accepts the highlighted suggestion.
-  - `Enter` accepts **only** if you explicitly navigated with `↑`/`↓` in that popup; otherwise `Enter` closes the menu and executes the line normally.
-  - **Caron never executes commands**—it only inserts properly Zsh-escaped text into `BUFFER`.
-- **Real `withfig/autocomplete` Specs on JavaScriptCore:** Runs compiled JavaScript specs for `git`, `npm`, `cd`, and `ls` inside Apple `JavaScriptCore` locally, with strict offline network-command blocking, generator timeouts, and `mtime`/TTL caching (`git push origin ` lists local branches in < 100 ms).
+  - `Tab` completes the highlighted (or top) suggestion without running the line.
+  - `Enter` uses the highlighted item and lets Zsh run the line (`acceptLine`); the top row is pre-selected only when it completes a partially typed word (`cd doc` → `cd Documents/`). With no row highlighted (e.g. `cd ` or `cd Documents/`), `Enter` runs the line exactly as typed.
+  - `Esc` closes the menu immediately.
+- **Full `withfig/autocomplete` Spec Library on JavaScriptCore:** Bundles 1,468 compiled specs (716 top-level commands + aliases and dynamic `loadSpec`/`createVersionedSpec` sub-specs for `git`, `npm`, `docker`, `kubectl`, `brew`, `cargo`, `aws`, `az`, `gcloud`, `dotnet`, `make`, `cd`, `ls`, etc.) in an 8.2 MB memory-mapped archive (`caron-specs.pack`). Supports `script` + `postProcess`/`splitOn`, `async custom`, `generateSpec`, and `filepaths`/`keyValue`/`valueList` generators with strict offline network-command blocking, timeouts, and `mtime`/TTL caching.
+- **Smart Ranking & Ordering:** Everyday `git` subcommands (`status`, `commit`, `push`, `pull`, `checkout`, `add`, ...) surface at the top for `git `; folders and files sort alphabetically (folders first) when nothing is typed yet; command names match by prefix only; plus prefix + fuzzy + local frecency ranking.
 - **Safe Zsh Escaping:** Escapes spaces, quotes, `$`, `` ` ``, `(`, `)`, `&`, `;`, `*`, `?`, mid-word `~`, and preserves Unicode cleanly.
-- **Finder Icons & Color Tags:** Displays real `NSWorkspace.shared.icon(forFile:)` icons (preserving custom macOS folder colors/icons) and Finder color tags alongside SF Symbols for subcommands, options, branches, remotes, and scripts.
-- **Supported Terminals (Phase 1):** `Terminal.app` and `iTerm2` via macOS Accessibility API (`AXUIElement` + `kAXBoundsForRangeParameterizedAttribute`), with a window-frame + cursor row/col + font-size fallback.
+- **Finder Icons & Color Tags:** Displays HiDPI `NSWorkspace.shared.icon(forFile:)` icons (preserving custom macOS folder colors/icons with `mtime`-aware refresh) and Finder color tags alongside SF Symbols for subcommands, options, branches, remotes, and scripts.
+- **Supported Terminals:** `Terminal.app` and `iTerm2` via macOS Accessibility API (`AXUIElement` + `kAXBoundsForRangeParameterizedAttribute`), with a window-frame + cursor row/col + font-size fallback.
 
 ---
 
@@ -127,7 +128,7 @@ Undo everything cleanly (creates a backup, removes the `~/.zshrc` block, and del
 
 ## Creating Custom Themes
 
-Themes are plain JSON files. Drop a `.json` file into `~/Library/Application Support/Caron/Themes/` and restart Caron:
+You can customize any theme visually in **Caron → Preferences… → Themes** with live preview, duplicate a built-in theme into a custom JSON file, or drop a `.json` file directly into `~/Library/Application Support/Caron/Themes/`:
 
 ```json
 {
@@ -173,11 +174,11 @@ Supported `blurMaterial` values: `"popover"`, `"hudWindow"`, `"menu"`, `"sidebar
 | :--- | :--- |
 | `IPC` | NDJSON v1 protocol, `$TMPDIR` socket resolution, POSIX non-blocking server & client |
 | `Parser` | Zsh lexer (quotes, escapes, pipes, `$(...)`), command parser, `ZshEscaper` |
-| `SpecEngine` | Apple `JavaScriptCore` runtime for `withfig/autocomplete` specs, offline `GeneratorRunner`, `FileSystemSuggester`, `SuggestionRanker` |
-| `Themes` | JSON theme schema, 4 built-in themes, macOS Light/Dark auto-sync |
-| `Overlay` | Non-activating `NSPanel`, SwiftUI list + Finder icons/tags, `CursorLocator` (AX + fallback), `TerminalFocusMonitor` |
-| `ShellIntegration` | Cooperative `init.zsh`, reversible `~/.zshrc` installer/uninstaller |
-| `Preferences` | Local preferences persistence and Accessibility onboarding UI |
+| `SpecEngine` | Apple `JavaScriptCore` runtime for all `withfig/autocomplete` specs (`caron-specs.pack`), dynamic `loadSpec`/`generateSpec`, offline `GeneratorRunner`, `FileSystemSuggester`, `SuggestionRanker` |
+| `Themes` | JSON theme schema, 4 original built-in themes, user JSON persistence, macOS Light/Dark auto-sync |
+| `Overlay` | Non-activating `.floating` `NSPanel`, SwiftUI list + Retina Finder icons/tags, `CursorLocator` (AX + fallback), `TerminalFocusMonitor` |
+| `ShellIntegration` | Cooperative `init.zsh` (`zle -F -w`, auto-reload, instant Esc), reversible `~/.zshrc` installer/uninstaller |
+| `Preferences` | Local preferences persistence, Accessibility onboarding UI, and SwiftUI Preferences window with live theme preview |
 
 ---
 
@@ -187,11 +188,11 @@ Contributions are welcome! Please:
 1. Keep everything 100% local (no network calls or telemetry).
 2. Add unit/integration tests for parser, escaping, spec evaluation, and IPC changes (`swift test`).
 3. Ensure Swift 6 strict concurrency builds cleanly with zero warnings.
-4. Recompile updated specs with `node Scripts/compile-specs.mjs <withfig-src> Sources/SpecEngine/Resources/Specs <spec...>`.
+4. Recompile all specs with `node Scripts/compile-specs.mjs <withfig-src> Sources/SpecEngine/Resources/Specs --all`.
 
 ---
 
 ## License & Attribution
 
 - Caron is licensed under the **MIT License** — see [LICENSE](LICENSE).
-- Completion specs (`git`, `npm`, `cd`, `ls`) are compiled from [`withfig/autocomplete`](https://github.com/withfig/autocomplete) under the **MIT License** (Copyright (c) 2021 Hercules Labs Inc.) — see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+- Completion specs (`Sources/SpecEngine/Resources/Specs/caron-specs.pack`) are compiled from [`withfig/autocomplete`](https://github.com/withfig/autocomplete) under the **MIT License** (Copyright (c) 2021 Hercules Labs Inc.) — see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
