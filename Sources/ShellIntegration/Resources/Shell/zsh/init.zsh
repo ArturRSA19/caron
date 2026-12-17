@@ -1,5 +1,5 @@
 # Caron shell integration for Zsh (Phase 1)
-# MIT License — https://github.com/caron-term/caron
+# MIT License — https://github.com/ArturRSA19/caron
 # Local-only, non-blocking ZLE integration over Unix domain socket.
 
 # Only run in interactive Zsh sessions with ZLE available (or under explicit test harness).
