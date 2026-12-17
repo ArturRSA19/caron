@@ -4,6 +4,10 @@
 
 *[Read in English](README.md)*
 
+<p align="center">
+  <img src="Assets/Demo/caron-demo.gif" alt="Caron sugerindo pastas, subcomandos e branches do git e scripts do npm no Terminal.app" width="800">
+</p>
+
 O **Caron** é um aplicativo leve de barra de menus para macOS escrito em Swift 6 que exibe uma caixa flutuante nativa de sugestões logo abaixo do cursor do terminal — com ícones reais do Finder (respeitando cores personalizadas das pastas), tags coloridas do Finder, SF Symbols, argumentos esperados, descrições e temas em JSON.
 
 ---

@@ -4,6 +4,10 @@
 
 *[Leia em Português](README.pt-BR.md)*
 
+<p align="center">
+  <img src="Assets/Demo/caron-demo.gif" alt="Caron suggesting folders, git subcommands, branches and npm scripts in Terminal.app" width="800">
+</p>
+
 Caron is a lightweight macOS menu bar application written in Swift 6 that renders a floating, non-activating autocomplete popup directly below your terminal cursor—complete with native Finder folder/file icons, Finder color tags, SF Symbols, expected argument hints, descriptions, and JSON themes.
 
 ---
