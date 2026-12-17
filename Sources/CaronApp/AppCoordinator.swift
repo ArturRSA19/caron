@@ -9,7 +9,7 @@ import Themes
 /// Coordinates shell IPC sessions, debounced completion evaluation, overlay state, and focus monitoring.
 @MainActor
 public final class AppCoordinator {
-    public static let appVersion = "0.1.0"
+    public static let appVersion = "0.2.0"
 
     public let ipcServer: IPCServer
     public let completionEngine: CompletionEngine
@@ -80,7 +80,10 @@ public final class AppCoordinator {
         themeManager.darkThemeID = prefs.darkThemeID
         themeManager.manualThemeID = prefs.manualThemeID
         themeManager.updateActiveTheme()
-        overlayController.cursorLocator.enabledTerminalBundleIDs = Set(prefs.enabledTerminals)
+        let enabledTerminals = Set(prefs.enabledTerminals)
+        overlayController.cursorLocator.enabledTerminalBundleIDs = enabledTerminals
+        focusMonitor.enabledTerminalBundleIDs = enabledTerminals
+        overlayController.wrapAroundNavigation = prefs.wrapAroundNavigation
         overlayController.syncTheme()
 
         if !prefs.isEnabled {

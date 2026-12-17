@@ -54,7 +54,7 @@ let package = Package(
         ),
         .target(
             name: "Preferences",
-            dependencies: ["Themes", "ShellIntegration", "Overlay"]
+            dependencies: ["Themes", "ShellIntegration", "Overlay", "SpecEngine"]
         ),
 
         // MARK: - Executables

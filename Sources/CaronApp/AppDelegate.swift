@@ -10,8 +10,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var coordinator: AppCoordinator?
     private var onboardingWindow: NSWindow?
+    private var preferencesWindow: NSWindow?
     private var statusTitleItem: NSMenuItem?
     private var toggleEnabledItem: NSMenuItem?
+    private var themeSubmenu: NSMenu?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         // Run as a menu bar utility (no Dock icon).
@@ -73,24 +75,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(toggle)
         self.toggleEnabledItem = toggle
 
-        // Theme submenu
+        // Theme submenu (repopulated on open so user-created custom themes appear immediately)
         let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
         let themeMenu = NSMenu()
-
-        let autoItem = NSMenuItem(title: "Automatic (macOS)", action: #selector(selectAutoTheme), keyEquivalent: "")
-        autoItem.target = self
-        themeMenu.addItem(autoItem)
-        themeMenu.addItem(.separator())
-
-        for theme in coordinator?.themeManager.availableThemes ?? [] {
-            let entry = NSMenuItem(title: theme.name, action: #selector(selectManualTheme(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = theme.id
-            themeMenu.addItem(entry)
-        }
         themeMenu.delegate = self
         themeItem.submenu = themeMenu
+        self.themeSubmenu = themeMenu
+        rebuildThemeSubmenu()
         menu.addItem(themeItem)
+
+        let preferencesItem = NSMenuItem(title: "Preferences…", action: #selector(openPreferences), keyEquivalent: ",")
+        preferencesItem.target = self
+        menu.addItem(preferencesItem)
 
         menu.addItem(.separator())
 
@@ -98,7 +94,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         onboarding.target = self
         menu.addItem(onboarding)
 
-        let clearCache = NSMenuItem(title: "Clear Generator Cache", action: #selector(clearGeneratorCache), keyEquivalent: "")
+        let clearCache = NSMenuItem(title: "Clear Generator & Icon Cache", action: #selector(clearGeneratorCache), keyEquivalent: "")
         clearCache.target = self
         menu.addItem(clearCache)
 
@@ -145,16 +141,82 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.applyPreferencesToManagers()
     }
 
+    @objc private func openPreferences() {
+        showPreferencesWindow()
+    }
+
     @objc private func openOnboarding() {
         showOnboardingWindow()
     }
 
     @objc private func clearGeneratorCache() {
         coordinator?.completionEngine.generatorRunner.clearCache()
+        FileIconCache.shared.clear()
     }
 
     @objc private func quitApp() {
         NSApp.terminate(nil)
+    }
+
+    private func rebuildThemeSubmenu() {
+        guard let themeMenu = themeSubmenu else { return }
+        themeMenu.removeAllItems()
+
+        let autoItem = NSMenuItem(title: "Automatic (macOS)", action: #selector(selectAutoTheme), keyEquivalent: "")
+        autoItem.target = self
+        themeMenu.addItem(autoItem)
+        themeMenu.addItem(.separator())
+
+        for theme in coordinator?.themeManager.availableThemes ?? [] {
+            let entry = NSMenuItem(title: theme.name, action: #selector(selectManualTheme(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = theme.id
+            themeMenu.addItem(entry)
+        }
+    }
+
+    private func showPreferencesWindow() {
+        if let existing = preferencesWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        guard let coordinator else { return }
+
+        let commands = coordinator.completionEngine.specRuntime.allCommandEntries()
+        let view = PreferencesWindowView(
+            preferencesStore: coordinator.preferencesStore,
+            themeManager: coordinator.themeManager,
+            availableCommands: commands,
+            onPreferencesChanged: { [weak coordinator] in
+                coordinator?.applyPreferencesToManagers()
+            },
+            onClearCache: { [weak coordinator] in
+                coordinator?.completionEngine.generatorRunner.clearCache()
+                FileIconCache.shared.clear()
+            },
+            onResetFrecency: { [weak coordinator] in
+                coordinator?.completionEngine.frecency.clear()
+            },
+            onOpenOnboarding: { [weak self] in
+                self?.showOnboardingWindow()
+            }
+        )
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Caron Preferences"
+        window.minSize = NSSize(width: 840, height: 560)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.preferencesWindow = window
     }
 
     private func showOnboardingWindow() {
@@ -220,6 +282,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSMenuDelegate {
     public func menuWillOpen(_ menu: NSMenu) {
         statusTitleItem?.title = statusSummaryText()
+        if menu === themeSubmenu {
+            rebuildThemeSubmenu()
+        }
         if let prefs = coordinator?.preferencesStore.preferences {
             toggleEnabledItem?.state = prefs.isEnabled ? .on : .off
             for item in menu.items {

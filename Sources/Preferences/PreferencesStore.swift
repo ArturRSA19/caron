@@ -10,6 +10,13 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
     public var manualThemeID: String
     public var enabledTerminals: [String]
     public var disabledCommands: [String]
+    public var wrapAroundNavigation: Bool
+    public var escKeyTimeoutCs: Int
+
+    public static let defaultTerminals: [String] = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+    ]
 
     public init(
         isEnabled: Bool = true,
@@ -17,11 +24,10 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
         lightThemeID: String = "caron-mist",
         darkThemeID: String = "caron-slate",
         manualThemeID: String = "caron-slate",
-        enabledTerminals: [String] = [
-            "com.apple.Terminal",
-            "com.googlecode.iterm2",
-        ],
-        disabledCommands: [String] = []
+        enabledTerminals: [String] = CaronPreferences.defaultTerminals,
+        disabledCommands: [String] = [],
+        wrapAroundNavigation: Bool = true,
+        escKeyTimeoutCs: Int = 1
     ) {
         self.isEnabled = isEnabled
         self.themeMode = themeMode
@@ -30,6 +36,22 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
         self.manualThemeID = manualThemeID
         self.enabledTerminals = enabledTerminals
         self.disabledCommands = disabledCommands
+        self.wrapAroundNavigation = wrapAroundNavigation
+        self.escKeyTimeoutCs = escKeyTimeoutCs
+    }
+
+    // Backward-compatible decoding so existing Phase 1 preferences.json files load seamlessly.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.themeMode = try c.decodeIfPresent(ThemeSelectionMode.self, forKey: .themeMode) ?? .automatic
+        self.lightThemeID = try c.decodeIfPresent(String.self, forKey: .lightThemeID) ?? "caron-mist"
+        self.darkThemeID = try c.decodeIfPresent(String.self, forKey: .darkThemeID) ?? "caron-slate"
+        self.manualThemeID = try c.decodeIfPresent(String.self, forKey: .manualThemeID) ?? "caron-slate"
+        self.enabledTerminals = try c.decodeIfPresent([String].self, forKey: .enabledTerminals) ?? Self.defaultTerminals
+        self.disabledCommands = try c.decodeIfPresent([String].self, forKey: .disabledCommands) ?? []
+        self.wrapAroundNavigation = try c.decodeIfPresent(Bool.self, forKey: .wrapAroundNavigation) ?? true
+        self.escKeyTimeoutCs = try c.decodeIfPresent(Int.self, forKey: .escKeyTimeoutCs) ?? 1
     }
 }
 
@@ -58,6 +80,10 @@ public final class PreferencesStore {
     public static func defaultFileURL() -> URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Caron/preferences.json")
+    }
+
+    public func resetToDefaults() {
+        preferences = CaronPreferences()
     }
 
     public func save() {
