@@ -271,6 +271,16 @@ private struct GeneralTabView: View {
                         onResetFrecency()
                         feedbackText = "Cleared local frecency history."
                     }
+                    Button("Copy Diagnostics") {
+                        let report = CaronDoctor.collect(options: DoctorOptions(
+                            runningAppBundleURL: Bundle.main.bundleURL,
+                            runningAppVersion: CaronBuildInfo.version,
+                            runningAppAccessibilityTrusted: CursorLocator.isAccessibilityTrusted()
+                        ))
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(report.formattedText(), forType: .string)
+                        feedbackText = "Copied sanitized diagnostics (`caron doctor`) to clipboard — no personal paths or command data."
+                    }
                 }
 
                 if let feedbackText {

@@ -4,13 +4,14 @@ import IPC
 import Overlay
 import Parser
 import Preferences
+import ShellIntegration
 import SpecEngine
 import Themes
 
 /// Coordinates shell IPC sessions, debounced completion evaluation, overlay state, and focus monitoring.
 @MainActor
 public final class AppCoordinator {
-    public static let appVersion = "0.4.0"
+    public static let appVersion = CaronBuildInfo.version
 
     public let ipcServer: IPCServer
     public let completionEngine: CompletionEngine
@@ -154,7 +155,19 @@ public final class AppCoordinator {
             if hello.ephemeral == true { ctx.isEphemeral = true }
             if let pane = hello.weztermPaneId, !pane.isEmpty { ctx.weztermPaneId = pane }
             sessions[hello.sessionId] = ctx
-            ipcServer.send(.helloAck(HelloAckMessage(appVersion: Self.appVersion)), to: connID)
+            if hello.shell == "doctor" || hello.shell == "cli" {
+                let bundlePath = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.bundlePath : nil
+                ipcServer.send(
+                    .helloAck(HelloAckMessage(
+                        appVersion: Self.appVersion,
+                        accessibilityTrusted: CursorLocator.isAccessibilityTrusted(),
+                        appBundlePath: bundlePath
+                    )),
+                    to: connID
+                )
+            } else {
+                ipcServer.send(.helloAck(HelloAckMessage(appVersion: Self.appVersion)), to: connID)
+            }
 
         case .bufferUpdate(let update):
             handleBufferUpdate(update, from: connID)

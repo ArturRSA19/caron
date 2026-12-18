@@ -25,10 +25,14 @@ struct CaronCLI {
             runInstall(args: Array(args.dropFirst()))
         case "uninstall":
             runUninstall(args: Array(args.dropFirst()))
-        case "status", "doctor":
+        case "doctor":
+            runDoctor(args: Array(args.dropFirst()))
+        case "status":
             runStatus()
         case "init-path":
             runInitPath(args: Array(args.dropFirst()))
+        case "-v", "--version", "version":
+            print("caron \(CaronBuildInfo.version)")
         case "-h", "--help", "help":
             printUsage()
         default:
@@ -47,10 +51,14 @@ struct CaronCLI {
               Back up shell config, preview the exact lines to add, confirm, and install hook.
           caron uninstall [--shell zsh|bash|fish|all]
               Remove Caron from shell config(s) (with backup) and delete ~/.config/caron/init.*.
+          caron doctor [--json]
+              Run privacy-scrubbed diagnostics (app, signature, Accessibility, socket, shells, terminal, VS Code).
           caron status
-              Check app connection, socket path, Accessibility permission, and shell hooks.
+              Quick summary of app connection, socket path, and installed shell hooks.
           caron init-path [--shell zsh|bash|fish]
               Print path to init.<shell> for manual sourcing.
+          caron --version
+              Print CLI version.
 
         Internal shell helpers (invoked automatically by init scripts):
           caron ipc [--socket PATH] [--send-only | --wait] [--timeout-ms N] [--seq N] [--payload JSON]
@@ -212,6 +220,37 @@ struct CaronCLI {
             print("Caron shell integration uninstalled. Open a new terminal tab to complete cleanup.")
         } else {
             print("No Caron shell integration blocks were found.")
+        }
+    }
+
+    private static func runDoctor(args: [String]) {
+        let jsonOutput = args.contains("--json")
+        let isInteractiveTTY = (isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0)
+        let probe: (@Sendable () -> Bool?)?
+        if isInteractiveTTY {
+            probe = {
+                let res = CLIIPCHelpers.probeDSR(timeoutMs: 120)
+                if res.status == 2 { return nil }
+                return res.parsed != nil
+            }
+        } else {
+            probe = nil
+        }
+
+        let options = DoctorOptions(
+            currentCLIPath: resolvedCurrentCLIPath(),
+            probeDSR: probe
+        )
+        let report = CaronDoctor.collect(options: options)
+        if jsonOutput {
+            do {
+                print(try report.formattedJSON())
+            } catch {
+                fputs("Failed to encode diagnostics JSON: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        } else {
+            print(report.formattedText())
         }
     }
 

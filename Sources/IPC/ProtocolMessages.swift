@@ -274,11 +274,20 @@ public struct HelloAckMessage: Codable, Sendable, Equatable {
     public let v: Int
     public let type: String
     public let appVersion: String
+    public let accessibilityTrusted: Bool?
+    public let appBundlePath: String?
 
-    public init(v: Int = ProtocolVersion.current, appVersion: String) {
+    public init(
+        v: Int = ProtocolVersion.current,
+        appVersion: String,
+        accessibilityTrusted: Bool? = nil,
+        appBundlePath: String? = nil
+    ) {
         self.v = v
         self.type = "helloAck"
         self.appVersion = appVersion
+        self.accessibilityTrusted = accessibilityTrusted
+        self.appBundlePath = appBundlePath
     }
 }
 

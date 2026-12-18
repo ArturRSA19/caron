@@ -388,8 +388,21 @@ enum CLIIPCHelpers {
             i += 1
         }
 
+        let result = probeDSR(timeoutMs: timeoutMs)
+        if let parsed = result.parsed {
+            emitDSROutput(row: parsed.row, col: parsed.col, typeahead: parsed.typeahead)
+            return 0
+        }
+        if !result.captured.isEmpty {
+            emitDSROutput(row: 0, col: 0, typeahead: result.captured)
+        }
+        return result.status
+    }
+
+    /// Typeahead-safe ANSI DSR (`\e[6n`) probe shared by `caron dsr` and `caron doctor`.
+    static func probeDSR(timeoutMs: Int32 = 80) -> (status: Int32, parsed: ParsedDSR?, captured: [UInt8]) {
         let ttyFD = Darwin.open("/dev/tty", O_RDWR | O_NOCTTY | O_NONBLOCK)
-        guard ttyFD >= 0 else { return 1 }
+        guard ttyFD >= 0 else { return (1, nil, []) }
         defer { Darwin.close(ttyFD) }
 
         func waitReadable(timeoutMs ms: Int32) -> Bool {
@@ -413,11 +426,11 @@ enum CLIIPCHelpers {
 
         // First line of defense: if user already typed ahead, do NOT emit `\e[6n` at all!
         if waitReadable(timeoutMs: 0) {
-            return 2
+            return (2, nil, [])
         }
 
         var origTerm = termios()
-        guard tcgetattr(ttyFD, &origTerm) == 0 else { return 1 }
+        guard tcgetattr(ttyFD, &origTerm) == 0 else { return (1, nil, []) }
 
         var rawTerm = origTerm
         rawTerm.c_lflag &= ~UInt(ICANON | ECHO)
@@ -428,19 +441,19 @@ enum CLIIPCHelpers {
             ptr[Int(VTIME)] = 0
         }
         // TCSANOW (never TCSAFLUSH) preserves any bytes queued concurrently.
-        guard tcsetattr(ttyFD, TCSANOW, &rawTerm) == 0 else { return 1 }
+        guard tcsetattr(ttyFD, TCSANOW, &rawTerm) == 0 else { return (1, nil, []) }
         defer { _ = tcsetattr(ttyFD, TCSANOW, &origTerm) }
 
         // Re-check immediately after disabling echo in case a key arrived between open and tcsetattr.
         if waitReadable(timeoutMs: 0) {
-            return 2
+            return (2, nil, [])
         }
 
         let query: [UInt8] = [0x1B, 0x5B, 0x36, 0x6E] // ESC [ 6 n
         let written = query.withUnsafeBytes { raw in
             Darwin.write(ttyFD, raw.baseAddress, query.count)
         }
-        guard written == query.count else { return 1 }
+        guard written == query.count else { return (1, nil, []) }
 
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
         var captured: [UInt8] = []
@@ -458,8 +471,7 @@ enum CLIIPCHelpers {
             if n == 1 {
                 captured.append(byte)
                 if let parsed = extractDSRResponse(from: captured) {
-                    emitDSROutput(row: parsed.row, col: parsed.col, typeahead: parsed.typeahead)
-                    return 0
+                    return (0, parsed, captured)
                 }
                 if captured.count >= 256 {
                     break
@@ -471,10 +483,7 @@ enum CLIIPCHelpers {
             }
         }
 
-        if !captured.isEmpty {
-            emitDSROutput(row: 0, col: 0, typeahead: captured)
-        }
-        return 3
+        return (3, nil, captured)
     }
 
     struct ParsedDSR: Equatable {

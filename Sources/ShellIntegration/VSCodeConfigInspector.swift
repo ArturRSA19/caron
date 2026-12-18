@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 
 /// Read-only, 100% local inspection of VS Code's `settings.json` to detect configuration

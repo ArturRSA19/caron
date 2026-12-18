@@ -758,4 +758,110 @@ struct IPCIntegrationTests {
             Issue.record("Expected forced update with backup, got \(forcedOutcomes)")
         }
     }
+
+    @Test("CaronDoctor produces sanitized text & JSON reports, verifies live ping/AX/symlinks/shells/VS Code, and never probes DSR on Terminal.app")
+    func caronDoctorDiagnosticsAndSanitization() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("caron-doc-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let fakeHome = root.appendingPathComponent("Users/secret_tester", isDirectory: true)
+        let fakeApp = fakeHome.appendingPathComponent("Applications/Caron.app", isDirectory: true)
+        let fakeMacOS = fakeApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        let vscodeUserDir = fakeHome.appendingPathComponent("Library/Application Support/Code/User", isDirectory: true)
+        let caronPrefsDir = fakeHome.appendingPathComponent("Library/Application Support/Caron", isDirectory: true)
+        for dir in [fakeHome, fakeMacOS, vscodeUserDir, caronPrefsDir] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        // Write minimal fake Info.plist + executable caron binary + symlink
+        try """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+            <key>CFBundleShortVersionString</key><string>0.5.0</string>
+        </dict></plist>
+        """.write(to: fakeApp.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+        let fakeCLI = fakeMacOS.appendingPathComponent("caron")
+        try Data("#!/bin/sh\n".utf8).write(to: fakeCLI)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeCLI.path)
+        #expect(ShellIntegrationManager.linkHelperCLI(executableDirectory: fakeMacOS, homeURL: fakeHome))
+
+        // Install Zsh hook into fakeHome
+        let zshPlan = ShellIntegrationManager.makeInstallPlan(for: .zsh, homeURL: fakeHome)
+        _ = try ShellIntegrationManager.install(plan: zshPlan)
+
+        // Enable Terminal.app + VS Code in fakeHome preferences, and leave VS Code suggest conflict ON
+        try """
+        {"isEnabled": true, "enabledTerminals": ["com.apple.Terminal", "com.microsoft.VSCode"]}
+        """.write(to: caronPrefsDir.appendingPathComponent("preferences.json"), atomically: true, encoding: .utf8)
+        try """
+        {"editor.accessibilitySupport": "off"}
+        """.write(to: vscodeUserDir.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8)
+
+        // 1. Terminal.app + offline socket: must NEVER invoke DSR probe, reports Fix hint for offline socket, scrubs username!
+        final class ProbeCounter: @unchecked Sendable { var count = 0 }
+        let terminalProbe = ProbeCounter()
+        let reportOffline = CaronDoctor.collect(options: DoctorOptions(
+            homeURL: fakeHome,
+            environment: [
+                "HOME": fakeHome.path,
+                "SHELL": "/bin/zsh",
+                "TERM_PROGRAM": "Apple_Terminal",
+                "CARON_SHELL_LOADED": "zsh",
+            ],
+            socketPath: "/tmp/caron-absent-\(UUID().uuidString.prefix(8)).sock",
+            runningAppBundleURL: fakeApp,
+            probeDSR: {
+                terminalProbe.count += 1
+                return true
+            }
+        ))
+
+        #expect(terminalProbe.count == 0, "caron doctor must never run DSR on Terminal.app")
+        #expect(reportOffline.daemonRunning == false)
+        #expect(reportOffline.helperLinkValid == true)
+        #expect(reportOffline.currentTerminal.bundleID == "com.apple.Terminal")
+        #expect(reportOffline.currentTerminal.enabledInPreferences == true)
+        #expect(reportOffline.vscode.hasSuggestConflict == true)
+
+        let text = reportOffline.formattedText()
+        let json = try reportOffline.formattedJSON()
+
+        #expect(text.contains("✓"))
+        #expect(text.contains("✗"))
+        #expect(text.contains("Fix:"))
+        #expect(!text.contains("secret_tester"), "Personal username leaked into doctor text:\n\(text)")
+        #expect(!json.contains("secret_tester"), "Personal username leaked into doctor JSON:\n\(json)")
+        #expect(!text.contains(FileManager.default.homeDirectoryForCurrentUser.path), "Real home path leaked into doctor text")
+        #expect(!json.contains(FileManager.default.homeDirectoryForCurrentUser.path), "Real home path leaked into doctor JSON")
+
+        // Decode JSON round-trip cleanly
+        let decoded = try JSONDecoder().decode(DoctorReport.self, from: Data(json.utf8))
+        #expect(decoded.schemaVersion == 1)
+        #expect(decoded.appPath == "~/Applications/Caron.app")
+        #expect(decoded.helperLinkPath == "~/.config/caron/bin/caron")
+
+        // 2. VS Code terminal invokes DSR probe cleanly
+        let vscodeProbe = ProbeCounter()
+        let reportVSCode = CaronDoctor.collect(options: DoctorOptions(
+            homeURL: fakeHome,
+            environment: [
+                "HOME": fakeHome.path,
+                "SHELL": "/bin/zsh",
+                "TERM_PROGRAM": "vscode",
+                "VSCODE_INJECTION": "1",
+                "CARON_SHELL_LOADED": "zsh",
+            ],
+            socketPath: "/tmp/caron-absent-\(UUID().uuidString.prefix(8)).sock",
+            runningAppBundleURL: fakeApp,
+            probeDSR: {
+                vscodeProbe.count += 1
+                return true
+            }
+        ))
+        #expect(vscodeProbe.count == 1)
+        #expect(reportVSCode.currentTerminal.usesDSR == true)
+        #expect(reportVSCode.currentTerminal.dsrWorked == true)
+    }
 }
