@@ -143,15 +143,18 @@ public final class AppCoordinator {
             handleKeyAction(action, from: connID)
 
         case .commandStart(let msg):
+            overlayController.cursorLocator.invalidatePromptGeometryCache(forSession: msg.sessionId)
             cancelAndCloseMenu(sessionId: msg.sessionId, seq: msg.seq, notifyShell: false)
 
         case .promptReady(let msg):
             if let pane = msg.weztermPaneId, !pane.isEmpty {
                 sessions[msg.sessionId]?.weztermPaneId = pane
             }
+            overlayController.cursorLocator.invalidatePromptGeometryCache(forSession: msg.sessionId)
             cancelAndCloseMenu(sessionId: msg.sessionId, seq: msg.seq, notifyShell: false)
 
         case .goodbye(let msg):
+            overlayController.cursorLocator.invalidatePromptGeometryCache(forSession: msg.sessionId)
             if let removed = sessions.removeValue(forKey: msg.sessionId) {
                 removed.pendingTask?.cancel()
             }
@@ -225,7 +228,10 @@ public final class AppCoordinator {
                     columns: update.columns,
                     lines: update.lines,
                     cursorRow: update.cursorRow,
-                    cursorCol: update.cursorCol
+                    cursorCol: update.cursorCol,
+                    sessionId: sessionId,
+                    weztermPaneId: liveCtx.weztermPaneId,
+                    bufferCursor: update.cursor
                 )
 
                 // Highlight the top row only when it completes the word being typed (`doc` -> `Documents/`).

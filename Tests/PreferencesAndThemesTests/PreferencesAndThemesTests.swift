@@ -1,4 +1,5 @@
 import Foundation
+import Overlay
 import Preferences
 import SwiftUI
 import Testing
@@ -118,5 +119,63 @@ struct PreferencesAndThemesTests {
         #expect(reloaded.preferences.wrapAroundNavigation == false)
         #expect(reloaded.preferences.escKeyTimeoutCs == 3)
         #expect(reloaded.preferences.disabledCommands == ["rm", "docker"])
+    }
+
+    @Test("Experimental terminals default disabled (VS Code opt-in) and skip AXBoundsForRange")
+    @MainActor
+    func experimentalTerminalsSafetyAndDefaults() throws {
+        let defaults = CaronPreferences()
+        #expect(defaults.enabledTerminals.contains(CursorLocator.terminalAppBundleID))
+        #expect(defaults.enabledTerminals.contains(CursorLocator.iTerm2BundleID))
+        #expect(!defaults.enabledTerminals.contains(CursorLocator.vscodeBundleID))
+        #expect(!defaults.enabledTerminals.contains(CursorLocator.ghosttyBundleID))
+        #expect(!defaults.enabledTerminals.contains(CursorLocator.weztermBundleID))
+
+        // Ghostty, WezTerm, VS Code MUST skip AXBoundsForRange (Ghostty Issue #9932 hang protection)
+        #expect(!CursorLocator.shouldSkipAXCaretRange(for: CursorLocator.terminalAppBundleID))
+        #expect(!CursorLocator.shouldSkipAXCaretRange(for: CursorLocator.iTerm2BundleID))
+        #expect(CursorLocator.shouldSkipAXCaretRange(for: CursorLocator.ghosttyBundleID))
+        #expect(CursorLocator.shouldSkipAXCaretRange(for: CursorLocator.weztermBundleID))
+        #expect(CursorLocator.shouldSkipAXCaretRange(for: CursorLocator.vscodeBundleID))
+
+        // WezTerm CLI JSON parsing & in-memory typing delta (no extra CLI spawns per keystroke)
+        let wezJSON = """
+        [
+          {"pane_id":0,"cursor_x":5,"cursor_y":2,"is_active":false,"size":{"rows":24,"cols":80,"pixel_width":1280,"pixel_height":768,"dpi":144}},
+          {"pane_id":7,"cursor_x":12,"cursor_y":10,"is_active":true,"size":{"rows":30,"cols":100,"pixel_width":1600,"pixel_height":960,"dpi":144}}
+        ]
+        """.data(using: .utf8)!
+        let parsedPane = try #require(CursorLocator.parseWezTermPaneJSON(wezJSON, paneId: "7"))
+        #expect(parsedPane.paneId == "7")
+        #expect(parsedPane.cursorX == 12)
+        #expect(parsedPane.cursorY == 10)
+        #expect(parsedPane.cols == 100)
+        #expect(parsedPane.rows == 30)
+
+        let winFrame = CGRect(x: 100, y: 100, width: 816, height: 640)
+        let rectAtPrompt = CursorLocator.computeWezTermCaretRect(windowFrame: winFrame, metrics: parsedPane, cursorDelta: 0)
+        let rectAfter5Chars = CursorLocator.computeWezTermCaretRect(windowFrame: winFrame, metrics: parsedPane, cursorDelta: 5)
+        #expect(rectAfter5Chars.minX > rectAtPrompt.minX)
+        #expect(rectAfter5Chars.minY == rectAtPrompt.minY)
+
+        // Ghostty / DSR cell geometry calculation
+        let dsrHint = TerminalGeometryHint(columns: 80, lines: 24, cursorRow: 10, cursorCol: 15)
+        let cellRect = CursorLocator.computeCellCaretRect(containerFrame: winFrame, hint: dsrHint, topInset: 6, leftInset: 8)
+        #expect(cellRect.minX > winFrame.minX + 100)
+        #expect(cellRect.minY > winFrame.minY + 100)
+
+        // VS Code terminal focus detection rejects code editor elements and accepts terminal elements
+        #expect(CursorLocator.matchesVSCodeTerminalAccessibilityMetadata(
+            role: "AXTextArea",
+            description: "Terminal 1, zsh",
+            title: nil,
+            domClasses: ["xterm-helper-textarea"]
+        ))
+        #expect(!CursorLocator.matchesVSCodeTerminalAccessibilityMetadata(
+            role: "AXTextArea",
+            description: "main.swift, editor",
+            title: nil,
+            domClasses: ["inputarea", "monaco-mouse-cursor-text"]
+        ))
     }
 }

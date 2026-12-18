@@ -125,13 +125,18 @@ public final class TerminalFocusMonitor {
 
         let appElement = AXUIElementCreateApplication(pid)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        let notifications: [String] = [
+        var notifications: [String] = [
             kAXMovedNotification,
             kAXResizedNotification,
             kAXFocusedWindowChangedNotification,
             kAXMainWindowChangedNotification,
             kAXWindowMiniaturizedNotification,
         ]
+        // In VS Code, moving focus from the integrated terminal to the editor changes the focused
+        // UI element within the same window — hide immediately when that happens.
+        if bundleID == CursorLocator.vscodeBundleID {
+            notifications.append(kAXFocusedUIElementChangedNotification)
+        }
         for notif in notifications {
             AXObserverAddNotification(observer, appElement, notif as CFString, refcon)
         }

@@ -116,7 +116,9 @@ private struct GeneralTabView: View {
     let onOpenOnboarding: () -> Void
 
     @State private var isTrusted: Bool = CursorLocator.isAccessibilityTrusted()
-    @State private var isZshInstalled: Bool = ShellIntegrationManager.isInstalled()
+    @State private var isZshInstalled: Bool = ShellIntegrationManager.isInstalled(shell: .zsh)
+    @State private var isBashInstalled: Bool = ShellIntegrationManager.isInstalled(shell: .bash)
+    @State private var isFishInstalled: Bool = ShellIntegrationManager.isInstalled(shell: .fish)
     @State private var feedbackText: String?
 
     private let timer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
@@ -149,18 +151,26 @@ private struct GeneralTabView: View {
                     }
                 }
 
-                LabeledContent("Zsh Shell Hook") {
-                    HStack(spacing: 10) {
-                        Label(
-                            isZshInstalled ? "Installed in ~/.zshrc" : "Not Installed",
-                            systemImage: isZshInstalled ? "checkmark.circle.fill" : "circle.dashed"
-                        )
-                        .foregroundStyle(isZshInstalled ? .green : .secondary)
-                        Button("Copy Install Command") {
-                            let cmd = "\(Bundle.main.bundlePath)/Contents/MacOS/caron install"
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(cmd, forType: .string)
-                            feedbackText = "Copied install command to clipboard."
+                LabeledContent("Shell Hooks") {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        HStack(spacing: 12) {
+                            shellBadge("Zsh", installed: isZshInstalled)
+                            shellBadge("Bash 4.3+", installed: isBashInstalled)
+                            shellBadge("Fish 3.6+", installed: isFishInstalled)
+                        }
+                        HStack(spacing: 8) {
+                            Button("Copy Zsh Install") {
+                                copyInstallCommand(shell: "zsh")
+                            }
+                            .controlSize(.small)
+                            Button("Copy Bash Install") {
+                                copyInstallCommand(shell: "bash")
+                            }
+                            .controlSize(.small)
+                            Button("Copy Fish Install") {
+                                copyInstallCommand(shell: "fish")
+                            }
+                            .controlSize(.small)
                         }
                     }
                 }
@@ -192,8 +202,23 @@ private struct GeneralTabView: View {
         .formStyle(.grouped)
         .onReceive(timer) { _ in
             isTrusted = CursorLocator.isAccessibilityTrusted()
-            isZshInstalled = ShellIntegrationManager.isInstalled()
+            isZshInstalled = ShellIntegrationManager.isInstalled(shell: .zsh)
+            isBashInstalled = ShellIntegrationManager.isInstalled(shell: .bash)
+            isFishInstalled = ShellIntegrationManager.isInstalled(shell: .fish)
         }
+    }
+
+    private func shellBadge(_ title: String, installed: Bool) -> some View {
+        Label(title, systemImage: installed ? "checkmark.circle.fill" : "circle.dashed")
+            .font(.caption)
+            .foregroundStyle(installed ? .green : .secondary)
+    }
+
+    private func copyInstallCommand(shell: String) {
+        let cmd = "\(Bundle.main.bundlePath)/Contents/MacOS/caron install --shell \(shell)"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        feedbackText = "Copied `caron install --shell \(shell)` to clipboard."
     }
 }
 
@@ -788,7 +813,7 @@ private struct ShortcutsTabView: View {
                     }
             }
 
-            Section("Instant Escape Timing (Zsh KEYTIMEOUT)") {
+            Section("Instant Escape Timing (Zsh / Bash / Fish)") {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Escape wait (`CARON_KEYTIMEOUT`):")
@@ -805,7 +830,7 @@ private struct ShortcutsTabView: View {
                         in: 1...40,
                         step: 1
                     )
-                    Text("Caron sets KEYTIMEOUT in `precmd` and restores your original value in `preexec`. To apply a custom value permanently, export it in `~/.zshrc` before sourcing Caron:")
+                    Text("Caron sets a ~10 ms escape timeout at the prompt and restores your original value before command execution (`KEYTIMEOUT` in Zsh, `keyseq-timeout` in Bash, `fish_escape_delay_ms` in Fish). Override via `CARON_KEYTIMEOUT` (Zsh), `CARON_KEYTIMEOUT_MS` (Bash), or `CARON_ESCAPE_DELAY_MS` (Fish):")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -857,50 +882,72 @@ private struct TerminalsTabView: View {
         let id: String
         let name: String
         let note: String
+        let tier: TerminalSupportTier
+        let warning: String?
     }
 
-    private static let knownTerminals: [KnownTerminal] = [
-        KnownTerminal(id: "com.apple.Terminal", name: "Terminal.app", note: "Built-in macOS terminal (Accessibility + fallback)"),
-        KnownTerminal(id: "com.googlecode.iterm2", name: "iTerm2", note: "Full Accessibility cursor positioning + fallback"),
+    private static let supportedTerminals: [KnownTerminal] = [
+        KnownTerminal(
+            id: CursorLocator.terminalAppBundleID,
+            name: "Terminal.app",
+            note: "Built-in macOS terminal — exact Accessibility caret positioning + fallback",
+            tier: .supported,
+            warning: nil
+        ),
+        KnownTerminal(
+            id: CursorLocator.iTerm2BundleID,
+            name: "iTerm2",
+            note: "Exact Accessibility caret positioning + fallback",
+            tier: .supported,
+            warning: nil
+        ),
     ]
+
+    private static let experimentalTerminals: [KnownTerminal] = [
+        KnownTerminal(
+            id: CursorLocator.ghosttyBundleID,
+            name: "Ghostty",
+            note: "Uses focused surface frame + safe DSR cursor query (skips AXBoundsForRange to avoid scrollback lag)",
+            tier: .experimental,
+            warning: nil
+        ),
+        KnownTerminal(
+            id: CursorLocator.weztermBundleID,
+            name: "WezTerm",
+            note: "Caches `wezterm cli list` once per prompt + DSR fallback (secondary split pane offsets may vary)",
+            tier: .experimental,
+            warning: nil
+        ),
+        KnownTerminal(
+            id: CursorLocator.vscodeBundleID,
+            name: "Visual Studio Code (Integrated Terminal)",
+            note: "Disabled by default — verifies terminal focus + container frame + safe DSR",
+            tier: .experimental,
+            warning: "Warning: Enabling VS Code activates Electron's full Accessibility tree (`AXManualAccessibility`), which may make VS Code noticeably slower."
+        ),
+    ]
+
+    private static var allKnownIDs: Set<String> {
+        Set((supportedTerminals + experimentalTerminals).map(\.id))
+    }
 
     var body: some View {
         Form {
             Section("Supported Terminals") {
-                ForEach(Self.knownTerminals) { terminal in
-                    let installedURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: terminal.id)
-                    Toggle(isOn: bindingForTerminal(terminal.id)) {
-                        HStack(spacing: 10) {
-                            if let url = installedURL {
-                                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                                    .resizable()
-                                    .frame(width: 24, height: 24)
-                            } else {
-                                Image(systemName: "apple.terminal")
-                                    .frame(width: 24, height: 24)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(terminal.name).font(.body.weight(.medium))
-                                    Text(installedURL != nil ? "Installed" : "Not installed")
-                                        .font(.caption2)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill((installedURL != nil ? Color.green : Color.secondary).opacity(0.16)))
-                                        .foregroundStyle(installedURL != nil ? .green : .secondary)
-                                }
-                                Text("\(terminal.id) — \(terminal.note)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                ForEach(Self.supportedTerminals) { terminal in
+                    terminalRow(terminal)
+                }
+            }
+
+            Section("Experimental Terminals") {
+                ForEach(Self.experimentalTerminals) { terminal in
+                    terminalRow(terminal)
                 }
             }
 
             Section("Custom Bundle Identifiers") {
                 let extraIDs = preferencesStore.preferences.enabledTerminals.filter { id in
-                    !Self.knownTerminals.contains(where: { $0.id == id })
+                    !Self.allKnownIDs.contains(id)
                 }
 
                 if extraIDs.isEmpty {
@@ -923,7 +970,7 @@ private struct TerminalsTabView: View {
                 }
 
                 HStack {
-                    TextField("e.g. com.mitchellh.ghostty", text: $customBundleID)
+                    TextField("e.g. org.alacritty", text: $customBundleID)
                         .textFieldStyle(.roundedBorder)
                     Button("Add") {
                         let trimmed = customBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -939,6 +986,57 @@ private struct TerminalsTabView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private func terminalRow(_ terminal: KnownTerminal) -> some View {
+        let installedURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: terminal.id)
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: bindingForTerminal(terminal.id)) {
+                HStack(spacing: 10) {
+                    if let url = installedURL {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                            .resizable()
+                            .frame(width: 24, height: 24)
+                    } else {
+                        Image(systemName: "apple.terminal")
+                            .frame(width: 24, height: 24)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(terminal.name).font(.body.weight(.medium))
+                            Text(terminal.tier == .supported ? "Supported" : "Experimental")
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill((terminal.tier == .supported ? Color.blue : Color.orange).opacity(0.16)))
+                                .foregroundStyle(terminal.tier == .supported ? .blue : .orange)
+                            Text(installedURL != nil ? "Installed" : "Not installed")
+                                .font(.caption2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill((installedURL != nil ? Color.green : Color.secondary).opacity(0.16)))
+                                .foregroundStyle(installedURL != nil ? .green : .secondary)
+                        }
+                        Text("\(terminal.id) — \(terminal.note)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if let warning = terminal.warning {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.caption)
+                    Text(warning)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                .padding(.leading, 34)
+            }
+        }
     }
 
     private func bindingForTerminal(_ bundleID: String) -> Binding<Bool> {
