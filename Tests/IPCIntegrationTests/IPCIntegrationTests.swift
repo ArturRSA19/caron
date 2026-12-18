@@ -6,7 +6,7 @@ import ShellIntegration
 import SpecEngine
 import Testing
 
-@Suite("IPC Protocol & Zsh Integration Tests")
+@Suite("IPC Protocol & Zsh Integration Tests", .serialized)
 struct IPCIntegrationTests {
 
     private func makeTempSocketPath() -> String {
@@ -863,5 +863,30 @@ struct IPCIntegrationTests {
         #expect(vscodeProbe.count == 1)
         #expect(reportVSCode.currentTerminal.usesDSR == true)
         #expect(reportVSCode.currentTerminal.dsrWorked == true)
+    }
+
+    @Test("Managed script sync never downgrades a newer installed script")
+    func scriptSyncNeverDowngrades() throws {
+        #expect(ShellIntegrationManager.isVersion("0.10.0", newerThan: "0.9.1"))
+        #expect(!ShellIntegrationManager.isVersion("0.5.0", newerThan: "0.5.0"))
+        #expect(!ShellIntegrationManager.isVersion("0.4.0", newerThan: "0.5.0"))
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("caron-downgrade-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let home = root.appendingPathComponent("home")
+        let installed = ShellIntegrationManager.defaultInstalledScriptURL(for: .zsh, homeURL: home)
+        try fm.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let newer = "# caron-script-version: 0.9.0\necho newer\n"
+        try Data(newer.utf8).write(to: installed)
+        let bundled = root.appendingPathComponent("bundled-init.zsh")
+        try Data("# caron-script-version: 0.5.0\necho older\n".utf8).write(to: bundled)
+
+        let outcomes = try ShellIntegrationManager.syncInstalledScripts(
+            shells: [.zsh], homeURL: home, bundledSources: [.zsh: bundled]
+        )
+        #expect(outcomes.count == 1)
+        if case .upToDate = outcomes[0] {} else { Issue.record("expected upToDate, got \(outcomes[0])") }
+        #expect(try String(contentsOf: installed, encoding: .utf8) == newer)
     }
 }

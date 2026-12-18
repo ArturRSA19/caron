@@ -648,6 +648,18 @@ public enum ShellIntegrationManager {
     /// `config.fish`), and NEVER overwrites a script whose hash indicates manual user edits unless
     /// `forceOverwriteModified` is explicitly set after asking the user.
     @discardableResult
+    /// Compares dotted numeric versions ("0.10.0" > "0.9.1"). Non-numeric parts count as 0.
+    public static func isVersion(_ lhs: String, newerThan rhs: String) -> Bool {
+        let l = lhs.split(separator: ".").map { Int($0) ?? 0 }
+        let r = rhs.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(l.count, r.count) {
+            let a = i < l.count ? l[i] : 0
+            let b = i < r.count ? r[i] : 0
+            if a != b { return a > b }
+        }
+        return false
+    }
+
     public static func syncInstalledScripts(
         shells: [ShellKind] = ShellKind.allCases,
         homeURL: URL = resolveHomeDirectory(),
@@ -686,6 +698,15 @@ public enum ShellIntegrationManager {
                     manifestDirty = true
                 }
                 outcomes.append(.upToDate(shell: shell, version: bundledVersion))
+                continue
+            }
+
+            // Never downgrade: an older Caron.app (e.g. a stale copy in Downloads) must not replace
+            // a script installed by a newer one.
+            if let installedVersion, let bundledVersion,
+               isVersion(installedVersion, newerThan: bundledVersion)
+            {
+                outcomes.append(.upToDate(shell: shell, version: installedVersion))
                 continue
             }
 

@@ -6,7 +6,7 @@ import ShellIntegration
 import SpecEngine
 import Testing
 
-@Suite("Phase 3 Bash, Fish, DSR & Hook Compatibility Tests")
+@Suite("Phase 3 Bash, Fish, DSR & Hook Compatibility Tests", .serialized)
 struct Phase3ShellPTYTests {
 
     // MARK: - Helpers
