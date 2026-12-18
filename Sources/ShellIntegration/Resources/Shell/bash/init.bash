@@ -38,6 +38,7 @@ _caron_resolve_cli() {
   fi
   local candidate
   for candidate in \
+    "$HOME/.config/caron/bin/caron" \
     "/Applications/Caron.app/Contents/MacOS/caron" \
     "$HOME/Applications/Caron.app/Contents/MacOS/caron"
   do

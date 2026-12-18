@@ -2,6 +2,7 @@ import AppKit
 import IPC
 import Overlay
 import Preferences
+import ShellIntegration
 import SwiftUI
 import Themes
 
@@ -23,6 +24,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         self.coordinator = coordinator
 
         setupStatusItem()
+
+        if let exeDir = Bundle.main.executableURL?.deletingLastPathComponent() {
+            ShellIntegrationManager.linkHelperCLI(executableDirectory: exeDir)
+        }
 
         do {
             try coordinator.start()

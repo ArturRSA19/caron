@@ -49,6 +49,7 @@ function _caron_resolve_cli
         return 0
     end
     for candidate in \
+        "$HOME/.config/caron/bin/caron" \
         "/Applications/Caron.app/Contents/MacOS/caron" \
         "$HOME/Applications/Caron.app/Contents/MacOS/caron"
         if test -x "$candidate"

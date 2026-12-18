@@ -642,4 +642,34 @@ struct IPCIntegrationTests {
         sendKeys("exit\r")
         pumpOutput(timeoutMs: 100)
     }
+
+    @Test("Helper CLI symlink: created, refreshed on move, never replaces a real file")
+    func helperCLISymlink() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("caron-link-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let home = root.appendingPathComponent("home")
+        let appA = root.appendingPathComponent("A/MacOS")
+        let appB = root.appendingPathComponent("B/MacOS")
+        for dir in [home, appA, appB] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        for dir in [appA, appB] {
+            let cli = dir.appendingPathComponent("caron")
+            try Data("#!/bin/sh\n".utf8).write(to: cli)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        }
+        let link = ShellIntegrationManager.stableCLILinkURL(homeURL: home)
+
+        #expect(ShellIntegrationManager.linkHelperCLI(executableDirectory: appA, homeURL: home))
+        #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == appA.appendingPathComponent("caron").path)
+
+        #expect(ShellIntegrationManager.linkHelperCLI(executableDirectory: appB, homeURL: home))
+        #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == appB.appendingPathComponent("caron").path)
+
+        try fm.removeItem(at: link)
+        try Data("user file".utf8).write(to: link)
+        #expect(!ShellIntegrationManager.linkHelperCLI(executableDirectory: appA, homeURL: home))
+        #expect(try String(contentsOf: link, encoding: .utf8) == "user file")
+    }
 }

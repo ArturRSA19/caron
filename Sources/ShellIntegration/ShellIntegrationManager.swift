@@ -162,6 +162,40 @@ public enum ShellIntegrationManager {
         homeURL.appendingPathComponent(".config/caron", isDirectory: true)
     }
 
+    /// Stable path the shell scripts check for the `caron` helper CLI, wherever Caron.app lives.
+    public static func stableCLILinkURL(
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        defaultConfigDirectory(homeURL: homeURL).appendingPathComponent("bin/caron")
+    }
+
+    /// Points `~/.config/caron/bin/caron` at the helper CLI inside the running bundle, so the
+    /// shell scripts find it even when Caron.app is not in /Applications (needed for DSR in
+    /// VS Code, Ghostty and WezTerm). Only touches a symlink; never replaces a regular file.
+    @discardableResult
+    public static func linkHelperCLI(
+        executableDirectory: URL,
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let fm = FileManager.default
+        let target = executableDirectory.appendingPathComponent("caron")
+        guard fm.isExecutableFile(atPath: target.path) else { return false }
+        let link = stableCLILinkURL(homeURL: homeURL)
+        if let existing = try? fm.destinationOfSymbolicLink(atPath: link.path) {
+            if existing == target.path { return true }
+            try? fm.removeItem(at: link)
+        } else if fm.fileExists(atPath: link.path) {
+            return false
+        }
+        do {
+            try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     public static func defaultInstalledScriptURL(
         for shell: ShellKind,
         homeURL: URL = FileManager.default.homeDirectoryForCurrentUser

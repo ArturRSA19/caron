@@ -69,7 +69,7 @@ _caron_find_cli() {
     return 0
   fi
   local candidate
-  for candidate in "${commands[caron]:-}" "/Applications/Caron.app/Contents/MacOS/caron" "$HOME/Applications/Caron.app/Contents/MacOS/caron"; do
+  for candidate in "${commands[caron]:-}" "$HOME/.config/caron/bin/caron" "/Applications/Caron.app/Contents/MacOS/caron" "$HOME/Applications/Caron.app/Contents/MacOS/caron"; do
     if [[ -n "$candidate" && -x "$candidate" ]]; then
       _CARON_CLI_PATH="$candidate"
       return 0
