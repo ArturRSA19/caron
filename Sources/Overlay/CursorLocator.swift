@@ -145,6 +145,8 @@ public final class CursorLocator {
     private var weztermPromptCache: [String: CachedWezTermEntry] = [:]
     /// Tracks Electron PIDs where `AXManualAccessibility` is currently enabled by Caron.
     private var enabledManualAXPIDs: Set<pid_t> = []
+    /// VS Code PIDs where something other than Caron had already enabled `AXManualAccessibility`.
+    private var foreignManualAXPIDs: Set<pid_t> = []
     /// Short-lived cache of the last valid VS Code `.xterm-screen` viewport frame while Electron
     /// rebuilds its AX tree right after transitioning `AXManualAccessibility` from `false` -> `true`.
     private var cachedVSCodeContainer: [pid_t: (frame: CGRect, updatedAt: Date)] = [:]
@@ -635,9 +637,17 @@ public final class CursorLocator {
         guard AXIsProcessTrusted() else { return nil }
 
         let appElement = AXUIElementCreateApplication(pid)
-        if !enabledManualAXPIDs.contains(pid) {
-            _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            enabledManualAXPIDs.insert(pid)
+        if !enabledManualAXPIDs.contains(pid) && !foreignManualAXPIDs.contains(pid) {
+            // If another assistive tool already turned it on, use it but never turn it off later.
+            var current: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElement, "AXManualAccessibility" as CFString, &current) == .success,
+               let flag = current as? Bool, flag
+            {
+                foreignManualAXPIDs.insert(pid)
+            } else {
+                _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+                enabledManualAXPIDs.insert(pid)
+            }
         }
 
         guard let focused = copyFocusedElement(from: appElement) else {
