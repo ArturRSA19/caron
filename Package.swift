@@ -18,6 +18,9 @@ let package = Package(
         .library(name: "ShellIntegration", targets: ["ShellIntegration"]),
         .library(name: "Preferences", targets: ["Preferences"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.4"),
+    ],
     targets: [
         // MARK: - Core Modules
         .target(
@@ -69,6 +72,7 @@ let package = Package(
                 "Overlay",
                 "ShellIntegration",
                 "Preferences",
+                .product(name: "Sparkle", package: "Sparkle"),
             ]
         ),
         .executableTarget(

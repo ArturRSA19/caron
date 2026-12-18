@@ -12,6 +12,8 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
     public var disabledCommands: [String]
     public var wrapAroundNavigation: Bool
     public var escKeyTimeoutCs: Int
+    /// Opt-in Sparkle appcast check (OFF by default — the only optional network feature in Caron).
+    public var automaticallyChecksForUpdates: Bool
 
     public static let defaultTerminals: [String] = [
         "com.apple.Terminal",
@@ -27,7 +29,8 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
         enabledTerminals: [String] = CaronPreferences.defaultTerminals,
         disabledCommands: [String] = [],
         wrapAroundNavigation: Bool = true,
-        escKeyTimeoutCs: Int = 1
+        escKeyTimeoutCs: Int = 1,
+        automaticallyChecksForUpdates: Bool = false
     ) {
         self.isEnabled = isEnabled
         self.themeMode = themeMode
@@ -38,9 +41,10 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
         self.disabledCommands = disabledCommands
         self.wrapAroundNavigation = wrapAroundNavigation
         self.escKeyTimeoutCs = escKeyTimeoutCs
+        self.automaticallyChecksForUpdates = automaticallyChecksForUpdates
     }
 
-    // Backward-compatible decoding so existing Phase 1 preferences.json files load seamlessly.
+    // Backward-compatible decoding so existing Phase 1–3 preferences.json files load seamlessly.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
@@ -52,7 +56,28 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
         self.disabledCommands = try c.decodeIfPresent([String].self, forKey: .disabledCommands) ?? []
         self.wrapAroundNavigation = try c.decodeIfPresent(Bool.self, forKey: .wrapAroundNavigation) ?? true
         self.escKeyTimeoutCs = try c.decodeIfPresent(Int.self, forKey: .escKeyTimeoutCs) ?? 1
+        self.automaticallyChecksForUpdates = try c.decodeIfPresent(Bool.self, forKey: .automaticallyChecksForUpdates) ?? false
     }
+}
+
+/// Lightweight status summary passed from `CaronApp`'s Sparkle wrapper into Preferences
+/// so the `Preferences` module stays decoupled from `Sparkle.framework`.
+public struct UpdateAvailabilityInfo: Sendable, Equatable {
+    public let isConfigured: Bool
+    public let feedURL: String?
+    public let statusMessage: String
+
+    public init(isConfigured: Bool, feedURL: String? = nil, statusMessage: String = "") {
+        self.isConfigured = isConfigured
+        self.feedURL = feedURL
+        self.statusMessage = statusMessage
+    }
+
+    public static let unconfigured = UpdateAvailabilityInfo(
+        isConfigured: false,
+        feedURL: nil,
+        statusMessage: "Sparkle updates are inactive in local builds without a configured EdDSA public key (SUPublicEDKey)."
+    )
 }
 
 /// Persists local-only Caron preferences in `~/Library/Application Support/Caron/preferences.json`.

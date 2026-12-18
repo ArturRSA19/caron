@@ -265,4 +265,37 @@ struct PreferencesAndThemesTests {
         #expect(r2.hasDoublePopupConflict == false)
         #expect(r2.recommendsAccessibilityOff == false)
     }
+
+    @Test("Sparkle automatic update checks default to OFF, decode backward-compatibly, and persist opt-in")
+    @MainActor
+    func sparkleAutoUpdatesOptInPersistence() throws {
+        // Default is strictly OFF (privacy-first opt-in).
+        let defaults = CaronPreferences()
+        #expect(defaults.automaticallyChecksForUpdates == false)
+
+        // Legacy Phase 1-3 JSON without `automaticallyChecksForUpdates` decodes cleanly to false.
+        let legacyJSON = """
+        {
+          "isEnabled": true,
+          "themeMode": "automatic",
+          "enabledTerminals": ["com.apple.Terminal", "com.googlecode.iterm2"]
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(CaronPreferences.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.automaticallyChecksForUpdates == false)
+
+        // Opt-in persists cleanly through PreferencesStore.
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("caron-prefs-sparkle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let fileURL = tmpDir.appendingPathComponent("preferences.json")
+
+        let store = PreferencesStore(fileURL: fileURL)
+        #expect(store.preferences.automaticallyChecksForUpdates == false)
+        store.preferences.automaticallyChecksForUpdates = true
+
+        let reloaded = PreferencesStore(fileURL: fileURL)
+        #expect(reloaded.preferences.automaticallyChecksForUpdates == true)
+    }
 }

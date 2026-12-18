@@ -17,6 +17,7 @@ public final class AppCoordinator {
     public let preferencesStore: PreferencesStore
     public let overlayController: OverlayController
     public let focusMonitor: TerminalFocusMonitor
+    public let updateController: UpdateController
 
     private struct SessionContext {
         var connectionID: IPCConnectionID
@@ -46,6 +47,9 @@ public final class AppCoordinator {
         let locator = CursorLocator(enabledTerminalBundleIDs: Set(preferencesStore.preferences.enabledTerminals))
         self.overlayController = OverlayController(themeManager: themeManager, cursorLocator: locator)
         self.focusMonitor = TerminalFocusMonitor()
+        self.updateController = UpdateController(
+            initialAutomaticallyChecks: preferencesStore.preferences.automaticallyChecksForUpdates
+        )
 
         applyPreferencesToManagers()
         wireCallbacks()
@@ -88,6 +92,7 @@ public final class AppCoordinator {
         overlayController.cursorLocator.enabledTerminalBundleIDs = enabledTerminals
         focusMonitor.enabledTerminalBundleIDs = enabledTerminals
         overlayController.wrapAroundNavigation = prefs.wrapAroundNavigation
+        updateController.setAutomaticallyChecksForUpdates(prefs.automaticallyChecksForUpdates)
         overlayController.syncTheme()
 
         if !prefs.isEnabled {

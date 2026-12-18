@@ -32,10 +32,12 @@ public struct PreferencesWindowView: View {
     @Bindable var preferencesStore: PreferencesStore
     @Bindable var themeManager: ThemeManager
     let availableCommands: [SpecCommandEntry]
+    let updateInfo: UpdateAvailabilityInfo
     let onPreferencesChanged: () -> Void
     let onClearCache: () -> Void
     let onResetFrecency: () -> Void
     let onOpenOnboarding: () -> Void
+    let onCheckForUpdates: () -> Void
 
     @State private var selectedTab: PreferencesTab = .appearance
 
@@ -43,18 +45,22 @@ public struct PreferencesWindowView: View {
         preferencesStore: PreferencesStore,
         themeManager: ThemeManager,
         availableCommands: [SpecCommandEntry],
+        updateInfo: UpdateAvailabilityInfo = .unconfigured,
         onPreferencesChanged: @escaping () -> Void,
         onClearCache: @escaping () -> Void,
         onResetFrecency: @escaping () -> Void,
-        onOpenOnboarding: @escaping () -> Void
+        onOpenOnboarding: @escaping () -> Void,
+        onCheckForUpdates: @escaping () -> Void = {}
     ) {
         self.preferencesStore = preferencesStore
         self.themeManager = themeManager
         self.availableCommands = availableCommands
+        self.updateInfo = updateInfo
         self.onPreferencesChanged = onPreferencesChanged
         self.onClearCache = onClearCache
         self.onResetFrecency = onResetFrecency
         self.onOpenOnboarding = onOpenOnboarding
+        self.onCheckForUpdates = onCheckForUpdates
     }
 
     public var body: some View {
@@ -62,10 +68,12 @@ public struct PreferencesWindowView: View {
             GeneralTabView(
                 preferencesStore: preferencesStore,
                 specCount: availableCommands.count,
+                updateInfo: updateInfo,
                 onPreferencesChanged: onPreferencesChanged,
                 onClearCache: onClearCache,
                 onResetFrecency: onResetFrecency,
-                onOpenOnboarding: onOpenOnboarding
+                onOpenOnboarding: onOpenOnboarding,
+                onCheckForUpdates: onCheckForUpdates
             )
             .tabItem { Label(PreferencesTab.general.rawValue, systemImage: PreferencesTab.general.icon) }
             .tag(PreferencesTab.general)
@@ -110,10 +118,12 @@ public struct PreferencesWindowView: View {
 private struct GeneralTabView: View {
     @Bindable var preferencesStore: PreferencesStore
     let specCount: Int
+    let updateInfo: UpdateAvailabilityInfo
     let onPreferencesChanged: () -> Void
     let onClearCache: () -> Void
     let onResetFrecency: () -> Void
     let onOpenOnboarding: () -> Void
+    let onCheckForUpdates: () -> Void
 
     @State private var isTrusted: Bool = CursorLocator.isAccessibilityTrusted()
     @State private var isZshInstalled: Bool = ShellIntegrationManager.isInstalled(shell: .zsh)
@@ -176,8 +186,39 @@ private struct GeneralTabView: View {
                 }
             }
 
+            Section("Updates (Optional)") {
+                Toggle("Automatically check for updates (Sparkle)", isOn: $preferencesStore.preferences.automaticallyChecksForUpdates)
+                    .onChange(of: preferencesStore.preferences.automaticallyChecksForUpdates) { _, _ in
+                        onPreferencesChanged()
+                    }
+
+                HStack(spacing: 12) {
+                    Button("Check for Updates Now") {
+                        onCheckForUpdates()
+                    }
+                    .disabled(!updateInfo.isConfigured)
+
+                    if let feedURL = updateInfo.feedURL, updateInfo.isConfigured {
+                        Text("EdDSA-verified appcast")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help(feedURL)
+                    }
+                }
+
+                if !updateInfo.statusMessage.isEmpty {
+                    Text(updateInfo.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(updateInfo.isConfigured ? Color.secondary : Color.orange)
+                }
+
+                Text("Disabled by default. Update checks are the only optional network request in Caron: they fetch only the EdDSA-signed appcast XML and send no telemetry, system profile, or command data.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Privacy & Local Storage") {
-                Text("Everything runs 100% locally on your Mac. Caron sends zero telemetry, never logs command buffers, and blocks network commands inside spec generators.")
+                Text("Everything else runs 100% locally on your Mac. Caron sends zero telemetry, never logs command buffers, and blocks network commands inside spec generators.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 

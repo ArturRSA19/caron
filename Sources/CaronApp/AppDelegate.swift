@@ -93,6 +93,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         preferencesItem.target = self
         menu.addItem(preferencesItem)
 
+        let checkUpdatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        checkUpdatesItem.target = self
+        menu.addItem(checkUpdatesItem)
+
         menu.addItem(.separator())
 
         let onboarding = NSMenuItem(title: "Setup & Accessibility...", action: #selector(openOnboarding), keyEquivalent: "")
@@ -122,6 +126,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if !CursorLocator.isAccessibilityTrusted() {
             return "Caron — Accessibility Needed"
         }
+        if coordinator.preferencesStore.preferences.automaticallyChecksForUpdates &&
+           coordinator.updateController.availabilityInfo.isConfigured
+        {
+            return "Caron — Active (Auto-Updates On)"
+        }
         return "Caron — Active (Local Only)"
     }
 
@@ -148,6 +157,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openPreferences() {
         showPreferencesWindow()
+    }
+
+    @objc private func checkForUpdates() {
+        coordinator?.updateController.checkForUpdates()
     }
 
     @objc private func openOnboarding() {
@@ -193,6 +206,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             preferencesStore: coordinator.preferencesStore,
             themeManager: coordinator.themeManager,
             availableCommands: commands,
+            updateInfo: coordinator.updateController.availabilityInfo,
             onPreferencesChanged: { [weak coordinator] in
                 coordinator?.applyPreferencesToManagers()
             },
@@ -205,6 +219,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onOpenOnboarding: { [weak self] in
                 self?.showOnboardingWindow()
+            },
+            onCheckForUpdates: { [weak coordinator] in
+                coordinator?.updateController.checkForUpdates()
             }
         )
 
