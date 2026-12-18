@@ -14,6 +14,11 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
     public var escKeyTimeoutCs: Int
     /// Opt-in Sparkle appcast check (OFF by default — the only optional network feature in Caron).
     public var automaticallyChecksForUpdates: Bool
+    /// Tracks whether the user finished the Phase 5 Setup Assistant at least once.
+    public var hasCompletedSetupAssistant: Bool
+    /// Non-PII CDHash recorded the last time macOS Accessibility trusted this binary,
+    /// used to detect stale Accessibility entries after replacing Caron.app with a different signature.
+    public var lastTrustedSignatureHash: String?
 
     public static let defaultTerminals: [String] = [
         "com.apple.Terminal",
@@ -30,7 +35,9 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
         disabledCommands: [String] = [],
         wrapAroundNavigation: Bool = true,
         escKeyTimeoutCs: Int = 1,
-        automaticallyChecksForUpdates: Bool = false
+        automaticallyChecksForUpdates: Bool = false,
+        hasCompletedSetupAssistant: Bool = false,
+        lastTrustedSignatureHash: String? = nil
     ) {
         self.isEnabled = isEnabled
         self.themeMode = themeMode
@@ -42,9 +49,11 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
         self.wrapAroundNavigation = wrapAroundNavigation
         self.escKeyTimeoutCs = escKeyTimeoutCs
         self.automaticallyChecksForUpdates = automaticallyChecksForUpdates
+        self.hasCompletedSetupAssistant = hasCompletedSetupAssistant
+        self.lastTrustedSignatureHash = lastTrustedSignatureHash
     }
 
-    // Backward-compatible decoding so existing Phase 1–3 preferences.json files load seamlessly.
+    // Backward-compatible decoding so existing Phase 1–4 preferences.json files load seamlessly.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
@@ -57,6 +66,8 @@ public struct CaronPreferences: Codable, Sendable, Equatable {
         self.wrapAroundNavigation = try c.decodeIfPresent(Bool.self, forKey: .wrapAroundNavigation) ?? true
         self.escKeyTimeoutCs = try c.decodeIfPresent(Int.self, forKey: .escKeyTimeoutCs) ?? 1
         self.automaticallyChecksForUpdates = try c.decodeIfPresent(Bool.self, forKey: .automaticallyChecksForUpdates) ?? false
+        self.hasCompletedSetupAssistant = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedSetupAssistant) ?? false
+        self.lastTrustedSignatureHash = try c.decodeIfPresent(String.self, forKey: .lastTrustedSignatureHash)
     }
 }
 

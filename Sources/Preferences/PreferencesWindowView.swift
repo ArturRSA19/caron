@@ -195,7 +195,7 @@ private struct GeneralTabView: View {
                             systemImage: isTrusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
                         )
                         .foregroundStyle(isTrusted ? .green : .orange)
-                        Button("Setup Guide…") {
+                        Button("Setup Assistant…") {
                             onOpenOnboarding()
                         }
                     }

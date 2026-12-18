@@ -106,7 +106,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PreferencesAndThemesTests",
-            dependencies: ["Themes", "Preferences", "Overlay"]
+            dependencies: ["Themes", "Preferences", "Overlay", "ShellIntegration"]
         ),
     ],
     swiftLanguageModes: [.v6]

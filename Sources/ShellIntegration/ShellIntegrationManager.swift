@@ -133,6 +133,20 @@ public enum ShellIntegrationManager {
 
     // MARK: - Resource & Path Resolution
 
+    /// Resolves the effective user home directory, honoring explicit `CARON_HOME` or `$HOME`
+    /// overrides before falling back to `FileManager.default.homeDirectoryForCurrentUser`.
+    public static func resolveHomeDirectory(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let override = environment["CARON_HOME"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        if let envHome = environment["HOME"], !envHome.isEmpty {
+            return URL(fileURLWithPath: envHome, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+    }
+
     public static func bundledInitURL(for shell: ShellKind) -> URL? {
         switch shell {
         case .zsh:

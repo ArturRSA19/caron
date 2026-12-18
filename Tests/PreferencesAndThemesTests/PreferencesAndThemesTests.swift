@@ -1,6 +1,7 @@
 import Foundation
 import Overlay
 import Preferences
+import ShellIntegration
 import SwiftUI
 import Testing
 import Themes
@@ -365,5 +366,62 @@ struct PreferencesAndThemesTests {
         manager.setEnabled(true)
         #expect(manager.status == .notFound)
         #expect(manager.lastErrorMessage != nil)
+    }
+
+    @Test("AccessibilityStaleDetector identifies stale signatures after rebuilds and SetupLiveTestMonitor tracks live completions without buffers")
+    @MainActor
+    func setupAssistantStaleDetectionAndLiveTest() {
+        let appleDevSigA = CodeSignatureReport(kind: .appleDevelopment, isValid: true, cdHashHex: "aaa111", summary: "Valid Apple Development signature")
+        let appleDevSigB = CodeSignatureReport(kind: .appleDevelopment, isValid: true, cdHashHex: "bbb222", summary: "Valid Apple Development signature")
+        let adhocSig = CodeSignatureReport(kind: .adhoc, isValid: true, cdHashHex: "ccc333", summary: "Valid ad-hoc signature")
+
+        #expect(AccessibilityStaleDetector.evaluate(
+            isTrusted: true,
+            currentSignature: appleDevSigA,
+            lastTrustedHash: "bbb222",
+            hasPriorInstallArtifacts: true
+        ) == .granted)
+
+        #expect(AccessibilityStaleDetector.evaluate(
+            isTrusted: false,
+            currentSignature: appleDevSigA,
+            lastTrustedHash: nil,
+            hasPriorInstallArtifacts: false
+        ) == .notGranted)
+
+        if case .staleSignature(let reason) = AccessibilityStaleDetector.evaluate(
+            isTrusted: false,
+            currentSignature: appleDevSigB,
+            lastTrustedHash: "aaa111",
+            hasPriorInstallArtifacts: true
+        ) {
+            #expect(reason.contains("different code signature"))
+        } else {
+            Issue.record("Expected staleSignature when CDHash changed")
+        }
+
+        if case .staleSignature = AccessibilityStaleDetector.evaluate(
+            isTrusted: false,
+            currentSignature: adhocSig,
+            lastTrustedHash: nil,
+            hasPriorInstallArtifacts: true
+        ) {
+            // expected
+        } else {
+            Issue.record("Expected staleSignature for ad-hoc build over existing setup")
+        }
+
+        let monitor = SetupLiveTestMonitor()
+        #expect(!monitor.didReceiveSuggestion)
+        monitor.recordSuggestionShown(shell: "zsh", command: "git", suggestionCount: 0)
+        #expect(!monitor.didReceiveSuggestion)
+        monitor.recordSuggestionShown(shell: "zsh", command: "git", suggestionCount: 24)
+        #expect(monitor.didReceiveSuggestion)
+        #expect(monitor.matchedGitCommand)
+        #expect(monitor.lastShellName == "zsh")
+        #expect(monitor.lastSuggestionCount == 24)
+        monitor.reset()
+        #expect(!monitor.didReceiveSuggestion)
+        #expect(!monitor.matchedGitCommand)
     }
 }

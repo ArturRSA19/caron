@@ -1,6 +1,7 @@
 import AppKit
 import IPC
 import Overlay
+import Parser
 import Preferences
 import ShellIntegration
 import SwiftUI
@@ -10,7 +11,9 @@ import Themes
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var coordinator: AppCoordinator?
-    private var onboardingWindow: NSWindow?
+    private let launchAtLogin = LaunchAtLoginManager()
+    private let liveTestMonitor = SetupLiveTestMonitor()
+    private var setupAssistantWindow: NSWindow?
     private var preferencesWindow: NSWindow?
     private var statusTitleItem: NSMenuItem?
     private var toggleEnabledItem: NSMenuItem?
@@ -21,6 +24,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
 
         let coordinator = AppCoordinator()
+        coordinator.onLiveSuggestionPresented = { [weak self] shell, command, count in
+            self?.liveTestMonitor.recordSuggestionShown(shell: shell, command: command, suggestionCount: count)
+        }
         self.coordinator = coordinator
 
         setupStatusItem()
@@ -47,8 +53,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        if !CursorLocator.isAccessibilityTrusted() {
-            showOnboardingWindow()
+        let isTrusted = CursorLocator.isAccessibilityTrusted()
+        if isTrusted, let cdHash = CodeSignatureInspector.inspectCurrentBundle().cdHashHex,
+           coordinator.preferencesStore.preferences.lastTrustedSignatureHash != cdHash
+        {
+            coordinator.preferencesStore.preferences.lastTrustedSignatureHash = cdHash
+        }
+
+        let anyShellInstalled = ShellKind.allCases.contains { ShellIntegrationManager.isInstalled(shell: $0) }
+        let needsFirstRunSetup = !isTrusted
+            || (!coordinator.preferencesStore.preferences.hasCompletedSetupAssistant && !anyShellInstalled)
+        if needsFirstRunSetup {
+            showSetupAssistantWindow()
         }
     }
 
@@ -99,9 +115,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let onboarding = NSMenuItem(title: "Setup & Accessibility...", action: #selector(openOnboarding), keyEquivalent: "")
-        onboarding.target = self
-        menu.addItem(onboarding)
+        let setupAssistant = NSMenuItem(title: "Setup Assistant…", action: #selector(openSetupAssistant), keyEquivalent: "")
+        setupAssistant.target = self
+        menu.addItem(setupAssistant)
 
         let clearCache = NSMenuItem(title: "Clear Generator & Icon Cache", action: #selector(clearGeneratorCache), keyEquivalent: "")
         clearCache.target = self
@@ -163,8 +179,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator?.updateController.checkForUpdates()
     }
 
-    @objc private func openOnboarding() {
-        showOnboardingWindow()
+    @objc private func openSetupAssistant() {
+        showSetupAssistantWindow()
     }
 
     @objc private func clearGeneratorCache() {
@@ -207,6 +223,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             themeManager: coordinator.themeManager,
             availableCommands: commands,
             updateInfo: coordinator.updateController.availabilityInfo,
+            launchAtLogin: launchAtLogin,
             onPreferencesChanged: { [weak coordinator] in
                 coordinator?.applyPreferencesToManagers()
             },
@@ -218,7 +235,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 coordinator?.completionEngine.frecency.clear()
             },
             onOpenOnboarding: { [weak self] in
-                self?.showOnboardingWindow()
+                self?.showSetupAssistantWindow()
             },
             onCheckForUpdates: { [weak coordinator] in
                 coordinator?.updateController.checkForUpdates()
@@ -241,32 +258,49 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         self.preferencesWindow = window
     }
 
-    private func showOnboardingWindow() {
-        if let existing = onboardingWindow {
+    private func showSetupAssistantWindow() {
+        if let existing = setupAssistantWindow {
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
+        guard let coordinator else { return }
 
-        let view = AccessibilityOnboardingView { [weak self] in
-            self?.onboardingWindow?.close()
-            self?.onboardingWindow = nil
-            self?.coordinator?.focusMonitor.refreshObserverForFrontmostApp()
-        }
+        liveTestMonitor.reset()
+
+        let view = SetupAssistantView(
+            preferencesStore: coordinator.preferencesStore,
+            launchAtLogin: launchAtLogin,
+            liveTestMonitor: liveTestMonitor,
+            onPreferencesChanged: { [weak coordinator] in
+                coordinator?.applyPreferencesToManagers()
+            },
+            onAccessibilityGranted: { [weak coordinator] in
+                coordinator?.focusMonitor.refreshObserverForFrontmostApp()
+            },
+            onOpenPreferences: { [weak self] in
+                self?.showPreferencesWindow()
+            },
+            onFinish: { [weak self] in
+                self?.setupAssistantWindow?.close()
+                self?.setupAssistantWindow = nil
+                self?.coordinator?.focusMonitor.refreshObserverForFrontmostApp()
+            }
+        )
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 470),
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: 570),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        window.title = "Caron Setup"
+        window.title = "Caron Setup Assistant"
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view)
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        self.onboardingWindow = window
+        self.setupAssistantWindow = window
     }
 
     /// Draws the original Caron menu bar template icon (`ˇ` diacritic above suggestion lines).

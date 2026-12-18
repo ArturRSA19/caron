@@ -20,6 +20,9 @@ public final class AppCoordinator {
     public let focusMonitor: TerminalFocusMonitor
     public let updateController: UpdateController
 
+    /// Fires whenever a non-empty suggestion popup is presented (sanitized metadata only — never raw buffers).
+    public var onLiveSuggestionPresented: ((_ shell: String, _ command: String?, _ suggestionCount: Int) -> Void)?
+
     private struct SessionContext {
         var connectionID: IPCConnectionID
         var shell: ShellKind = .zsh
@@ -312,6 +315,9 @@ public final class AppCoordinator {
                 .menuState(MenuStateMessage(seq: seq, open: visible, itemCount: visible ? suggestions.count : 0)),
                 to: liveCtx.connectionID
             )
+        }
+        if visible && !suggestions.isEmpty {
+            onLiveSuggestionPresented?(liveCtx.shell.rawValue, liveCtx.lastParsed?.command, suggestions.count)
         }
         return visible
     }
