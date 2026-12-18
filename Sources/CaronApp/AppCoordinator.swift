@@ -20,6 +20,7 @@ public final class AppCoordinator {
     public let overlayController: OverlayController
     public let focusMonitor: TerminalFocusMonitor
     public let updateController: UpdateController
+    private var vscodeFocusRecheckTask: Task<Void, Never>?
 
     /// Fires whenever a non-empty suggestion popup is presented (sanitized metadata only — never raw buffers).
     public var onLiveSuggestionPresented: ((_ shell: String, _ command: String?, _ suggestionCount: Int) -> Void)?
@@ -111,10 +112,7 @@ public final class AppCoordinator {
         }
 
         focusMonitor.onVSCodeFocusChanged = { [weak self] pid in
-            guard let self else { return }
-            if !self.overlayController.cursorLocator.isVSCodeFocusStillInTerminal(pid: pid) {
-                self.overlayController.cursorLocator.releaseVSCodeManualAccessibilityIfSafe(pid: pid)
-            }
+            self?.handleVSCodeFocusChanged(pid: pid)
         }
 
         focusMonitor.onVSCodeDeactivated = { [weak self] in
@@ -483,6 +481,25 @@ public final class AppCoordinator {
         if acceptLine || !patch.keepOpen {
             overlayController.hide()
             sessions[sessionId]?.isMenuOpen = false
+        }
+    }
+
+    /// Hides the menu only when VS Code focus really left the integrated terminal. Right after Caron
+    /// re-enables accessibility, focus checks are unreliable, so check again once the tree is ready.
+    private func handleVSCodeFocusChanged(pid: pid_t) {
+        let locator = overlayController.cursorLocator
+        if let remaining = locator.vscodeAXWarmUpRemaining(pid: pid) {
+            vscodeFocusRecheckTask?.cancel()
+            vscodeFocusRecheckTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64((remaining + 0.05) * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.handleVSCodeFocusChanged(pid: pid)
+            }
+            return
+        }
+        if !locator.isVSCodeFocusStillInTerminal(pid: pid) {
+            hideActiveOverlayAndNotifyShell()
+            locator.releaseVSCodeManualAccessibilityIfSafe(pid: pid)
         }
     }
 

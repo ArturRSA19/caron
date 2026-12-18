@@ -131,12 +131,16 @@ public final class TerminalFocusMonitor {
             let monitor = Unmanaged<TerminalFocusMonitor>.fromOpaque(refcon).takeUnretainedValue()
             let notifName = notification as String
             Task { @MainActor in
-                monitor.onShouldHide?()
+                // In VS Code, focus moves inside the window constantly (and Chromium fires extra focus
+                // events while rebuilding its tree after Caron re-enables accessibility). Let the
+                // coordinator decide whether focus really left the terminal instead of hiding blindly.
                 if notifName == kAXFocusedUIElementChangedNotification,
                    monitor.observedBundleID == CursorLocator.vscodeBundleID,
                    let pid = monitor.observedPID
                 {
                     monitor.onVSCodeFocusChanged?(pid)
+                } else {
+                    monitor.onShouldHide?()
                 }
             }
         }

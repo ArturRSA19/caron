@@ -188,7 +188,7 @@ public final class CursorLocator {
 
         // Focus events fire while Chromium rebuilds the tree right after enabling; ignore them briefly.
         // Leaving VS Code entirely (pid == nil) always releases.
-        if let pid, let enabledAt = manualAXEnabledAt[pid], Date().timeIntervalSince(enabledAt) < 1.5 {
+        if let pid, vscodeAXWarmUpRemaining(pid: pid) != nil {
             return
         }
         let targets: [pid_t] = pid.map { enabledManualAXPIDs.contains($0) ? [$0] : [] } ?? Array(enabledManualAXPIDs)
@@ -198,6 +198,16 @@ public final class CursorLocator {
             enabledManualAXPIDs.remove(targetPID)
         }
     }
+
+    /// Seconds left in the warm-up window after Caron turned `AXManualAccessibility` on for `pid`
+    /// (Chromium's tree is incomplete and focus checks are unreliable then), or nil if not warming up.
+    public func vscodeAXWarmUpRemaining(pid: pid_t) -> TimeInterval? {
+        guard let enabledAt = manualAXEnabledAt[pid] else { return nil }
+        let remaining = Self.vscodeAXWarmUpSeconds - Date().timeIntervalSince(enabledAt)
+        return remaining > 0 ? remaining : nil
+    }
+
+    public static let vscodeAXWarmUpSeconds: TimeInterval = 1.5
 
     /// Checks whether VS Code's currently focused AX element is still inside the integrated terminal.
     public func isVSCodeFocusStillInTerminal(pid: pid_t) -> Bool {
