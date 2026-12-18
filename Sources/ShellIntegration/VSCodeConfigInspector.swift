@@ -33,7 +33,7 @@ public struct VSCodeConfigReport: Sendable, Equatable {
 
 public enum VSCodeConfigInspector {
     public static func defaultSettingsURL(
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = ShellIntegrationManager.resolveHomeDirectory()
     ) -> URL {
         homeURL.appendingPathComponent("Library/Application Support/Code/User/settings.json")
     }

@@ -1347,4 +1347,373 @@ struct Phase3ShellPTYTests {
         #expect(out.contains("COMMENT_OFF=NO"), "Commented off was misdetected: \(out)")
         #expect(out.contains("OVERRIDE_ON_OFF=NO"), "Last-directive-wins failed: \(out)")
     }
+
+    // MARK: - 8. Phase 5: Real `install.sh` Fake-Home Isolation & Full Uninstall
+
+    @Test("Real install.sh with real compiled caron CLI respects $HOME/CARON_HOME and never touches real home")
+    func installScriptFakeHomeIsolationTest() throws {
+        let fm = FileManager.default
+        let cliPath = try builtCaronCLIPath()
+        let cliBinDir = URL(fileURLWithPath: cliPath).deletingLastPathComponent()
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let installScript = repoRoot.appendingPathComponent("install.sh")
+        #expect(fm.isExecutableFile(atPath: installScript.path))
+
+        // Snapshot real home files so we prove NOTHING outside fakeHome changes.
+        let realHome = fm.homeDirectoryForCurrentUser
+        let realZshrc = realHome.appendingPathComponent(".zshrc")
+        let realInitZsh = realHome.appendingPathComponent(".config/caron/init.zsh")
+        let realZshrcMtimeBefore = (try? fm.attributesOfItem(atPath: realZshrc.path)[.modificationDate] as? Date)
+        let realInitMtimeBefore = (try? fm.attributesOfItem(atPath: realInitZsh.path)[.modificationDate] as? Date)
+
+        let workDir = try makeTempDir("caron-inst-iso")
+        defer { try? fm.removeItem(at: workDir) }
+
+        let fakeHome = workDir.appendingPathComponent("fake-home", isDirectory: true)
+        let fakeApps = workDir.appendingPathComponent("fake-apps", isDirectory: true)
+        let stageApp = workDir.appendingPathComponent("stage/Caron.app", isDirectory: true)
+        let stageMacOS = stageApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        let stageRes = stageApp.appendingPathComponent("Contents/Resources", isDirectory: true)
+        for dir in [fakeHome, fakeApps, stageMacOS, stageRes] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        // Package the REAL compiled `caron` CLI + SwiftPM resource bundles into a local zip
+        try fm.copyItem(atPath: cliPath, toPath: stageMacOS.appendingPathComponent("caron").path)
+        for item in try fm.contentsOfDirectory(atPath: cliBinDir.path) where item.hasPrefix("Caron_") && item.hasSuffix(".bundle") {
+            try fm.copyItem(
+                at: cliBinDir.appendingPathComponent(item),
+                to: stageRes.appendingPathComponent(item)
+            )
+        }
+
+        let zipURL = workDir.appendingPathComponent("Caron-0.5.0.zip")
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-c", "-k", "--keepParent", stageApp.path, zipURL.path]
+        try ditto.run()
+        ditto.waitUntilExit()
+        #expect(ditto.terminationStatus == 0)
+
+        let zipData = try Data(contentsOf: zipURL)
+        let shaHex = ShellIntegrationManager.sha256Hex(of: zipData)
+        let shaURL = workDir.appendingPathComponent("Caron-0.5.0.zip.sha256")
+        try "\(shaHex)  Caron-0.5.0.zip\n".write(to: shaURL, atomically: true, encoding: .utf8)
+
+        let fakeZshrc = fakeHome.appendingPathComponent(".zshrc")
+        try "# existing user line\nexport FAKE_HOME_USER=1\n".write(to: fakeZshrc, atomically: true, encoding: .utf8)
+
+        let env: [String: String] = [
+            "HOME": fakeHome.path,
+            "CARON_HOME": fakeHome.path,
+            "CARON_INSTALL_DIR": fakeApps.path,
+            "CARON_ARCHIVE_PATH": zipURL.path,
+            "CARON_SHA256_PATH": shaURL.path,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        ]
+
+        // 1. Run real install.sh
+        let installProc = Process()
+        installProc.executableURL = installScript
+        installProc.arguments = ["--shell", "zsh", "--yes"]
+        installProc.environment = env
+        let outPipe = Pipe()
+        installProc.standardOutput = outPipe
+        installProc.standardError = outPipe
+        try installProc.run()
+        installProc.waitUntilExit()
+        let installOut = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        #expect(installProc.terminationStatus == 0, "install.sh failed:\n\(installOut)")
+
+        // Verify installed strictly inside fakeApps & fakeHome
+        #expect(fm.fileExists(atPath: fakeApps.appendingPathComponent("Caron.app/Contents/MacOS/caron").path))
+        #expect(fm.fileExists(atPath: fakeHome.appendingPathComponent(".config/caron/init.zsh").path))
+        let fakeZshrcAfter = try String(contentsOf: fakeZshrc, encoding: .utf8)
+        #expect(fakeZshrcAfter.contains("export FAKE_HOME_USER=1"))
+        #expect(fakeZshrcAfter.contains(ShellIntegrationManager.beginMarker))
+        #expect(fakeZshrcAfter.contains(fakeHome.path))
+        #expect(!fakeZshrcAfter.contains(realHome.path), "install.sh leaked real home path into fake .zshrc!")
+
+        // Real home must be 100% untouched
+        let realZshrcMtimeMid = (try? fm.attributesOfItem(atPath: realZshrc.path)[.modificationDate] as? Date)
+        let realInitMtimeMid = (try? fm.attributesOfItem(atPath: realInitZsh.path)[.modificationDate] as? Date)
+        #expect(realZshrcMtimeMid == realZshrcMtimeBefore, "Real ~/.zshrc was modified during isolated install.sh test!")
+        #expect(realInitMtimeMid == realInitMtimeBefore, "Real ~/.config/caron/init.zsh was modified during isolated install.sh test!")
+
+        // 2. Run real install.sh --uninstall --yes
+        let fakePrefsDir = fakeHome.appendingPathComponent("Library/Application Support/Caron", isDirectory: true)
+        try fm.createDirectory(at: fakePrefsDir, withIntermediateDirectories: true)
+        try "{}".write(to: fakePrefsDir.appendingPathComponent("preferences.json"), atomically: true, encoding: .utf8)
+
+        let uninstallProc = Process()
+        uninstallProc.executableURL = installScript
+        uninstallProc.arguments = ["--uninstall", "--yes"]
+        uninstallProc.environment = env
+        let unPipe = Pipe()
+        uninstallProc.standardOutput = unPipe
+        uninstallProc.standardError = unPipe
+        try uninstallProc.run()
+        uninstallProc.waitUntilExit()
+        let unOut = String(data: unPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        #expect(uninstallProc.terminationStatus == 0, "install.sh --uninstall failed:\n\(unOut)")
+
+        #expect(!fm.fileExists(atPath: fakeApps.appendingPathComponent("Caron.app").path))
+        #expect(!fm.fileExists(atPath: fakeHome.appendingPathComponent(".config/caron").path))
+        #expect(!fm.fileExists(atPath: fakePrefsDir.path))
+        let fakeZshrcFinal = try String(contentsOf: fakeZshrc, encoding: .utf8)
+        #expect(fakeZshrcFinal.contains("export FAKE_HOME_USER=1"))
+        #expect(!fakeZshrcFinal.contains(ShellIntegrationManager.beginMarker))
+
+        // Real home still 100% untouched after uninstall
+        let realZshrcMtimeAfter = (try? fm.attributesOfItem(atPath: realZshrc.path)[.modificationDate] as? Date)
+        let realInitMtimeAfter = (try? fm.attributesOfItem(atPath: realInitZsh.path)[.modificationDate] as? Date)
+        #expect(realZshrcMtimeAfter == realZshrcMtimeBefore)
+        #expect(realInitMtimeAfter == realInitMtimeBefore)
+    }
+
+    // MARK: - 9. Phase 5: Shell Resilience When App Stops/Freezes & Auto-Reconnect When App Returns
+
+    @Test("Zsh, Bash 5, and Fish 4.x stay responsive when Caron stops or freezes and auto-reconnect when Caron returns")
+    func shellsSurviveAppStopFreezeAndReconnectPTYTest() throws {
+        let cliPath = try builtCaronCLIPath()
+        let workDir = try makeTempDir("caron-reconn")
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        // --- A. Zsh stop -> offline -> restart -> auto-reconnect ---
+        do {
+            let bundledZsh = try #require(ShellIntegrationManager.bundledZshInitURL())
+            let zdot = workDir.appendingPathComponent("zdot", isDirectory: true)
+            try FileManager.default.createDirectory(at: zdot, withIntermediateDirectories: true)
+            try "PROMPT='ZR> '\nsource \"\(bundledZsh.path)\"\n".write(
+                to: zdot.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8
+            )
+
+            let sock = makeTempSocketPath()
+            let d1 = MockCaronDaemon(socketPath: sock)
+            try d1.start()
+
+            let pty = try PTYSession(
+                executable: "/bin/zsh",
+                arguments: ["-i"],
+                cwd: workDir,
+                environment: [
+                    "ZDOTDIR": zdot.path,
+                    "CARON_SOCKET": sock,
+                    "CARON_CLI": cliPath,
+                    "TERM_PROGRAM": "Apple_Terminal",
+                    "TERM": "xterm-256color",
+                    "HOME": workDir.path,
+                    "PATH": "/usr/bin:/bin",
+                ]
+            )
+            defer { pty.closeSession(); d1.stop() }
+            #expect(pty.waitUntil { pty.transcript.contains("ZR> ") })
+
+            // Connected: Tab completes `git status`
+            pty.sendKeys("git st")
+            #expect(pty.waitUntil { d1.lock.lock(); defer { d1.lock.unlock() }; return d1.lastBuffer == "git st" && d1.isMenuOpen })
+            pty.sendKeys("\t")
+            #expect(pty.waitUntil { pty.transcript.contains("git status") })
+            pty.sendKeys("\u{15}")
+            pty.pump(timeoutMs: 80)
+
+            // Stop daemon -> Zsh must remain completely usable
+            d1.stop()
+            pty.sendKeys("echo ZSH_OFFLINE_OK\r")
+            #expect(pty.waitUntil { pty.transcript.contains("ZSH_OFFLINE_OK") })
+
+            // Restart new daemon on same socket -> next prompt auto-reconnects!
+            let d2 = MockCaronDaemon(socketPath: sock)
+            try d2.start()
+            defer { d2.stop() }
+            pty.sendKeys("\r")
+            pty.pump(timeoutMs: 120)
+            pty.sendKeys("git ch")
+            #expect(pty.waitUntil(timeoutSec: 3.0) {
+                d2.lock.lock(); defer { d2.lock.unlock() }
+                return d2.lastBuffer == "git ch" && d2.isMenuOpen
+            }, "Zsh failed to auto-reconnect after Caron restarted:\n\(pty.transcript)")
+            pty.sendKeys("\t")
+            #expect(pty.waitUntil { pty.transcript.contains("git checkout") })
+        }
+
+        // --- B. Bash 5 stop -> offline -> restart -> auto-reconnect ---
+        if FileManager.default.isExecutableFile(atPath: Self.bash5Path) {
+            let bundledBash = try #require(ShellIntegrationManager.bundledBashInitURL())
+            let rcFile = workDir.appendingPathComponent("bashrc_reconn")
+            try "PS1='BR> '\nsource \"\(bundledBash.path)\"\n".write(to: rcFile, atomically: true, encoding: .utf8)
+
+            let sock = makeTempSocketPath()
+            let d1 = MockCaronDaemon(socketPath: sock)
+            try d1.start()
+
+            let pty = try PTYSession(
+                executable: Self.bash5Path,
+                arguments: ["--rcfile", rcFile.path, "-i"],
+                cwd: workDir,
+                environment: [
+                    "CARON_SOCKET": sock,
+                    "CARON_CLI": cliPath,
+                    "TERM_PROGRAM": "Apple_Terminal",
+                    "TERM": "xterm-256color",
+                    "HOME": workDir.path,
+                    "PATH": "/opt/homebrew/bin:/usr/bin:/bin",
+                ]
+            )
+            defer { pty.closeSession(); d1.stop() }
+            #expect(pty.waitUntil { pty.transcript.contains("BR> ") })
+
+            pty.sendKeys("git st")
+            #expect(pty.waitUntil { d1.lock.lock(); defer { d1.lock.unlock() }; return d1.lastBuffer == "git st" && d1.isMenuOpen })
+            pty.sendKeys("\t")
+            #expect(pty.waitUntil { pty.transcript.contains("git status") })
+            pty.sendKeys("\u{15}")
+            pty.pump(timeoutMs: 80)
+
+            d1.stop()
+            pty.sendKeys("echo BASH_OFFLINE_OK\r")
+            #expect(pty.waitUntil { pty.transcript.contains("BASH_OFFLINE_OK") })
+
+            let d2 = MockCaronDaemon(socketPath: sock)
+            try d2.start()
+            defer { d2.stop() }
+            pty.sendKeys("\r")
+            pty.pump(timeoutMs: 150)
+            pty.sendKeys("git ch")
+            #expect(pty.waitUntil(timeoutSec: 3.0) {
+                d2.lock.lock(); defer { d2.lock.unlock() }
+                return d2.lastBuffer == "git ch" && d2.isMenuOpen
+            }, "Bash 5 failed to auto-reconnect after Caron restarted:\n\(pty.transcript)")
+            pty.sendKeys("\t")
+            #expect(pty.waitUntil { pty.transcript.contains("git checkout") })
+        }
+
+        // --- C. Fish 4.x stop -> offline -> restart -> auto-reconnect ---
+        if FileManager.default.isExecutableFile(atPath: Self.fishPath) {
+            let bundledFish = try #require(ShellIntegrationManager.bundledFishInitURL())
+            let fishConf = workDir.appendingPathComponent("fish-reconn/.config/fish", isDirectory: true)
+            try FileManager.default.createDirectory(at: fishConf, withIntermediateDirectories: true)
+            try """
+            set -g fish_greeting ""
+            function fish_prompt; printf 'FR> '; end
+            source "\(bundledFish.path)"
+            """.write(to: fishConf.appendingPathComponent("config.fish"), atomically: true, encoding: .utf8)
+
+            let sock = makeTempSocketPath()
+            let d1 = MockCaronDaemon(socketPath: sock)
+            try d1.start()
+
+            let pty = try PTYSession(
+                executable: Self.fishPath,
+                arguments: ["-i"],
+                cwd: workDir,
+                environment: [
+                    "CARON_SOCKET": sock,
+                    "CARON_CLI": cliPath,
+                    "TERM_PROGRAM": "Apple_Terminal",
+                    "TERM": "xterm-256color",
+                    "HOME": workDir.appendingPathComponent("fish-reconn").path,
+                    "XDG_CONFIG_HOME": workDir.appendingPathComponent("fish-reconn/.config").path,
+                    "XDG_DATA_HOME": workDir.appendingPathComponent("fish-reconn/.local/share").path,
+                    "PATH": "/opt/homebrew/bin:/usr/bin:/bin",
+                ]
+            )
+            defer { pty.closeSession(); d1.stop() }
+            #expect(pty.waitUntil(timeoutSec: 4.0) { pty.transcript.contains("FR> ") })
+
+            pty.sendKeys("git st")
+            #expect(pty.waitUntil { d1.lock.lock(); defer { d1.lock.unlock() }; return d1.lastBuffer == "git st" && d1.isMenuOpen })
+            pty.sendKeys("\t")
+            #expect(pty.waitUntil { pty.transcript.contains("git status") })
+            pty.sendKeys("\u{15}")
+            pty.pump(timeoutMs: 80)
+
+            d1.stop()
+            pty.sendKeys("echo FISH_OFFLINE_OK\r")
+            #expect(pty.waitUntil { pty.transcript.contains("FISH_OFFLINE_OK") })
+
+            let d2 = MockCaronDaemon(socketPath: sock)
+            try d2.start()
+            defer { d2.stop() }
+            pty.sendKeys("\r")
+            pty.pump(timeoutMs: 120)
+            pty.sendKeys("git ch")
+            #expect(pty.waitUntil(timeoutSec: 3.0) {
+                d2.lock.lock(); defer { d2.lock.unlock() }
+                return d2.lastBuffer == "git ch" && d2.isMenuOpen
+            }, "Fish failed to auto-reconnect after Caron restarted:\n\(pty.transcript)")
+            pty.sendKeys("\t")
+            #expect(pty.waitUntil { pty.transcript.contains("git checkout") })
+        }
+
+        // --- D. Frozen daemon (accepts connection, never replies) must NEVER hang Zsh PTY ---
+        do {
+            let freezeSock = makeTempSocketPath()
+            let srvFD = socket(AF_UNIX, SOCK_STREAM, 0)
+            #expect(srvFD >= 0)
+            defer {
+                Darwin.close(srvFD)
+                unlink(freezeSock)
+            }
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
+            let bytes = Array(freezeSock.utf8CString)
+            withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+                for i in 0..<min(bytes.count, raw.count - 1) {
+                    raw[i] = UInt8(bitPattern: bytes[i])
+                }
+            }
+            let bindRes = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    Darwin.bind(srvFD, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            #expect(bindRes == 0)
+            #expect(listen(srvFD, 4) == 0)
+
+            // Accept incoming connections and intentionally hold them open without replying.
+            let acceptThread = DispatchQueue(label: "test.frozen.daemon")
+            acceptThread.async {
+                var held: [Int32] = []
+                while true {
+                    let cfd = accept(srvFD, nil, nil)
+                    if cfd < 0 { break }
+                    held.append(cfd)
+                }
+                for fd in held { Darwin.close(fd) }
+            }
+
+            let bundledZsh = try #require(ShellIntegrationManager.bundledZshInitURL())
+            let zdot = workDir.appendingPathComponent("zdot-freeze", isDirectory: true)
+            try FileManager.default.createDirectory(at: zdot, withIntermediateDirectories: true)
+            try "PROMPT='ZF> '\nsource \"\(bundledZsh.path)\"\n".write(
+                to: zdot.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8
+            )
+
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let pty = try PTYSession(
+                executable: "/bin/zsh",
+                arguments: ["-i"],
+                cwd: workDir,
+                environment: [
+                    "ZDOTDIR": zdot.path,
+                    "CARON_SOCKET": freezeSock,
+                    "CARON_CLI": cliPath,
+                    "TERM_PROGRAM": "Apple_Terminal",
+                    "TERM": "xterm-256color",
+                    "HOME": workDir.path,
+                    "PATH": "/usr/bin:/bin",
+                ]
+            )
+            defer { pty.closeSession() }
+            #expect(pty.waitUntil { pty.transcript.contains("ZF> ") })
+            pty.sendKeys("git st\t\u{15}echo FROZEN_DAEMON_SURVIVED\r")
+            #expect(pty.waitUntil(timeoutSec: 2.0) { pty.transcript.contains("FROZEN_DAEMON_SURVIVED") },
+                    "Zsh hung against a frozen daemon:\n\(pty.transcript)")
+            #expect((CFAbsoluteTimeGetCurrent() - t0) < 2.5)
+        }
+    }
 }

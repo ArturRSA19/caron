@@ -279,7 +279,6 @@ _caron_ensure_bridge() {
     if [[ -n "$_CARON_WFD" ]]; then
       _caron_bridge_stop
     fi
-    _CARON_RETRY_AFTER=$(( SECONDS + 2 ))
     return 1
   fi
 
@@ -935,6 +934,7 @@ _caron_precmd() {
   _CARON_DSR_DONE=0
   _CARON_PROMPT_ROW=""
   _CARON_PROMPT_COL=""
+  _CARON_RETRY_AFTER=0
 
   if _caron_ensure_bridge; then
     (( _CARON_SEQ += 1 ))

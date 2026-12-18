@@ -256,6 +256,9 @@ enum CLIIPCHelpers {
 
             if line.hasPrefix("S ") {
                 let json = String(line.dropFirst(2))
+                if json.contains("\"type\":\"promptReady\"") {
+                    retryAfter = Date.distantPast
+                }
                 if let c = ensureConnected(maxWaitMs: 25) {
                     do {
                         try c.sendRawLine(Data(json.utf8), timeoutMs: 25)
@@ -334,8 +337,12 @@ enum CLIIPCHelpers {
             }
 
             // Drain unsolicited server push messages (`menuState`, `helloAck`) so socket recv buf never stalls.
-            if pfds.count > 1 && (pfds[1].revents & Int16(POLLIN | POLLHUP | POLLERR)) != 0 {
-                drainSocket()
+            if pfds.count > 1 {
+                if (pfds[1].revents & Int16(POLLHUP | POLLERR)) != 0 {
+                    disconnectSocket()
+                } else if (pfds[1].revents & Int16(POLLIN)) != 0 {
+                    drainSocket()
+                }
             }
 
             if (pfds[0].revents & Int16(POLLIN)) != 0 {

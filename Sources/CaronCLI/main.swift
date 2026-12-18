@@ -105,12 +105,22 @@ struct CaronCLI {
         return FileManager.default.isExecutableFile(atPath: abs) ? abs : nil
     }
 
+    private static func expandUserPath(_ path: String) -> URL {
+        if path == "~" {
+            return ShellIntegrationManager.resolveHomeDirectory()
+        }
+        if path.hasPrefix("~/") {
+            return ShellIntegrationManager.resolveHomeDirectory().appendingPathComponent(String(path.dropFirst(2)))
+        }
+        return URL(fileURLWithPath: path)
+    }
+
     // MARK: - Install / Uninstall / Status
 
     private static func runInstall(args: [String]) {
         let autoYes = args.contains("--yes") || args.contains("-y")
         let shell = parseShellArg(from: args, defaultFromEnv: true) ?? .zsh
-        let customRC = parseOption("--rc-file", from: args).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        let customRC = parseOption("--rc-file", from: args).map { expandUserPath($0) }
 
         let detected = ShellIntegrationManager.detectShellInfo(for: shell)
         let cliPath = (shell == .zsh) ? nil : resolvedCurrentCLIPath()
@@ -136,7 +146,7 @@ struct CaronCLI {
             print("Install Bash 5 via Homebrew: `brew install bash`")
         }
         if shell == .bash && plan.configFileURL.lastPathComponent == ".bashrc" {
-            let bashProfile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".bash_profile")
+            let bashProfile = ShellIntegrationManager.resolveHomeDirectory().appendingPathComponent(".bash_profile")
             if let profileContent = try? String(contentsOf: bashProfile, encoding: .utf8),
                !profileContent.contains(".bashrc")
             {
@@ -189,7 +199,7 @@ struct CaronCLI {
 
     private static func runUninstall(args: [String]) {
         let requestedShell = parseShellArg(from: args, defaultFromEnv: false)
-        let customRC = parseOption("--rc-file", from: args).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        let customRC = parseOption("--rc-file", from: args).map { expandUserPath($0) }
         let shellsToRemove: [ShellKind] = requestedShell.map { [$0] } ?? ShellKind.allCases
 
         var anyRemoved = false

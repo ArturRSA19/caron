@@ -790,6 +790,7 @@ _caron_precmd() {
   _CARON_DSR_DONE=0
   _CARON_PROMPT_ROW=""
   _CARON_PROMPT_COL=""
+  _CARON_RETRY_AFTER=0
   _caron_ensure_connected || return 0
   (( _CARON_SEQ++ ))
   local esc_sid esc_cwd esc_pane pane_field=""

@@ -213,14 +213,14 @@ public enum ShellIntegrationManager {
     }
 
     public static func defaultConfigDirectory(
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> URL {
         homeURL.appendingPathComponent(".config/caron", isDirectory: true)
     }
 
     /// Stable path the shell scripts check for the `caron` helper CLI, wherever Caron.app lives.
     public static func stableCLILinkURL(
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> URL {
         defaultConfigDirectory(homeURL: homeURL).appendingPathComponent("bin/caron")
     }
@@ -231,7 +231,7 @@ public enum ShellIntegrationManager {
     @discardableResult
     public static func linkHelperCLI(
         executableDirectory: URL,
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> Bool {
         let fm = FileManager.default
         let target = executableDirectory.appendingPathComponent("caron")
@@ -254,25 +254,25 @@ public enum ShellIntegrationManager {
 
     public static func defaultInstalledScriptURL(
         for shell: ShellKind,
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> URL {
         defaultConfigDirectory(homeURL: homeURL).appendingPathComponent("init.\(shell.rawValue)")
     }
 
     public static func defaultInstalledZshScriptURL(
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> URL {
         defaultInstalledScriptURL(for: .zsh, homeURL: homeURL)
     }
 
     public static func defaultZshrcURL(
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> URL {
         homeURL.appendingPathComponent(".zshrc")
     }
 
     public static func defaultBashrcURL(
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> URL {
         let fm = FileManager.default
         let bashrc = homeURL.appendingPathComponent(".bashrc")
@@ -287,14 +287,14 @@ public enum ShellIntegrationManager {
     }
 
     public static func defaultFishConfigURL(
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> URL {
         homeURL.appendingPathComponent(".config/fish/config.fish")
     }
 
     public static func defaultConfigFileURL(
         for shell: ShellKind,
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> URL {
         switch shell {
         case .zsh: return defaultZshrcURL(homeURL: homeURL)
@@ -372,7 +372,7 @@ public enum ShellIntegrationManager {
     public static func isInstalled(
         shell: ShellKind,
         configFileURL: URL? = nil,
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> Bool {
         let target = configFileURL ?? defaultConfigFileURL(for: shell, homeURL: homeURL)
         if containsManagedBlock(in: target) {
@@ -443,7 +443,7 @@ public enum ShellIntegrationManager {
         configFileURL: URL? = nil,
         targetScriptURL: URL? = nil,
         cliBinaryPath: String? = nil,
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) -> ShellInstallPlan {
         let rcURL = configFileURL ?? defaultConfigFileURL(for: shell, homeURL: homeURL)
         let scriptURL = targetScriptURL ?? defaultInstalledScriptURL(for: shell, homeURL: homeURL)
@@ -524,7 +524,7 @@ public enum ShellIntegrationManager {
         shell: ShellKind,
         configFileURL: URL? = nil,
         installedScriptURL: URL? = nil,
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeURL: URL = resolveHomeDirectory()
     ) throws -> ShellUninstallResult {
         let fm = FileManager.default
         let targetConfig = configFileURL ?? defaultConfigFileURL(for: shell, homeURL: homeURL)
@@ -650,7 +650,7 @@ public enum ShellIntegrationManager {
     @discardableResult
     public static func syncInstalledScripts(
         shells: [ShellKind] = ShellKind.allCases,
-        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser,
+        homeURL: URL = resolveHomeDirectory(),
         bundledSources: [ShellKind: URL]? = nil,
         forceOverwriteModified: Bool = false
     ) throws -> [ShellScriptSyncOutcome] {

@@ -770,7 +770,7 @@ private struct AppearanceTabView: View {
     }
 
     private func initializePreviewSuggestions() {
-        let homeURL = FileManager.default.homeDirectoryForCurrentUser
+        let homeURL = ShellIntegrationManager.resolveHomeDirectory()
         let sampleFolderURL = FileManager.default.fileExists(atPath: homeURL.appendingPathComponent("Applications").path)
             ? homeURL.appendingPathComponent("Applications")
             : nil

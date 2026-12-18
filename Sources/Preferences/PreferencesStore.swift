@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import ShellIntegration
 import Themes
 
 public struct CaronPreferences: Codable, Sendable, Equatable {
@@ -114,7 +115,16 @@ public final class PreferencesStore {
     }
 
     public static func defaultFileURL() -> URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        let env = ProcessInfo.processInfo.environment
+        if let override = env["CARON_HOME"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+                .appendingPathComponent("Library/Application Support/Caron/preferences.json")
+        }
+        if let envHome = env["HOME"], !envHome.isEmpty {
+            return URL(fileURLWithPath: envHome, isDirectory: true)
+                .appendingPathComponent("Library/Application Support/Caron/preferences.json")
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Caron/preferences.json")
     }
 
