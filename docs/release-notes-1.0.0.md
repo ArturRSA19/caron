@@ -70,4 +70,4 @@ This removes `Caron.app`, its preferences and caches, and the lines added to you
   - `Caron-1.0.0.zip.sha256` — SHA-256 checksum (verify with `shasum -a 256 -c Caron-1.0.0.zip.sha256`).
   - `appcast.xml` — Sparkle 2.11 appcast signed with EdDSA (Ed25519), served via `https://github.com/ArturRSA19/caron/releases/latest/download/appcast.xml`.
 - **Privacy & security:** Every Sparkle update archive is cryptographically verified against Caron's bundled Ed25519 public key (`SUPublicEDKey`) before installation; tampered or differently signed archives are rejected. `sendsSystemProfile` is unconditionally `false`.
-- **Full changelog & technical docs:** See [CHANGELOG.md](../CHANGELOG.md), [docs/TECHNICAL.md](TECHNICAL.md), and [docs/update-testing.md](update-testing.md).
+- **Full changelog & technical docs:** See [CHANGELOG.md](https://github.com/ArturRSA19/caron/blob/main/CHANGELOG.md), [docs/TECHNICAL.md](https://github.com/ArturRSA19/caron/blob/main/docs/TECHNICAL.md), and [docs/update-testing.md](https://github.com/ArturRSA19/caron/blob/main/docs/update-testing.md).
