@@ -1248,4 +1248,103 @@ struct Phase3ShellPTYTests {
         }, "Expected Fish DSR to report cursorRow=7 on idle experimental terminal; got row=\(String(describing: dsrDaemon.lastCursorRow))")
         #expect(!pty.transcript.contains(";11R"))
     }
+
+    // MARK: - 7. Phase 4: Bash Respects User's ~/.inputrc `enable-bracketed-paste off`
+
+    @Test("Bash 5 respects explicit `set enable-bracketed-paste off` in ~/.inputrc and keeps default `on` otherwise")
+    func bash5RespectsInputrcBracketedPasteTest() throws {
+        guard FileManager.default.isExecutableFile(atPath: Self.bash5Path) else {
+            Issue.record("Homebrew bash 5 not installed at \(Self.bash5Path)")
+            return
+        }
+        let cliPath = try builtCaronCLIPath()
+        let bundledBash = try #require(ShellIntegrationManager.bundledBashInitURL())
+        let workDir = try makeTempDir("caron-bash-bp")
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let rcFile = workDir.appendingPathComponent("bashrc")
+        try "PS1='BBP> '\nsource \"\(bundledBash.path)\"\n".write(to: rcFile, atomically: true, encoding: .utf8)
+
+        // Scenario A: User explicitly disables bracketed paste in ~/.inputrc -> must remain `off`
+        let inputrcOff = workDir.appendingPathComponent(".inputrc")
+        try "# user preference\nset enable-bracketed-paste off\n".write(to: inputrcOff, atomically: true, encoding: .utf8)
+
+        let ptyOff = try PTYSession(
+            executable: Self.bash5Path,
+            arguments: ["--rcfile", rcFile.path, "-i"],
+            cwd: workDir,
+            environment: [
+                "CARON_SOCKET": "/tmp/caron-absent-\(UUID().uuidString).sock",
+                "CARON_CLI": cliPath,
+                "TERM": "xterm-256color",
+                "HOME": workDir.path,
+                "INPUTRC": inputrcOff.path,
+                "PATH": "/opt/homebrew/bin:/usr/bin:/bin",
+            ]
+        )
+        defer { ptyOff.closeSession() }
+        #expect(ptyOff.waitUntil { ptyOff.transcript.contains("BBP> ") })
+        ptyOff.sendKeys("echo BP_STATE:$(bind -V | grep enable-bracketed-paste)\r")
+        #expect(ptyOff.waitUntil {
+            ptyOff.transcript.contains("BP_STATE:enable-bracketed-paste is set to `off'")
+        }, "init.bash overrode explicit `set enable-bracketed-paste off` in ~/.inputrc:\n\(ptyOff.transcript)")
+
+        // Scenario B: Commented-out directive (not disabled) -> remains `on`
+        let inputrcCommented = workDir.appendingPathComponent("inputrc_commented")
+        try "# set enable-bracketed-paste off\n".write(to: inputrcCommented, atomically: true, encoding: .utf8)
+
+        let ptyOn = try PTYSession(
+            executable: Self.bash5Path,
+            arguments: ["--rcfile", rcFile.path, "-i"],
+            cwd: workDir,
+            environment: [
+                "CARON_SOCKET": "/tmp/caron-absent-\(UUID().uuidString).sock",
+                "CARON_CLI": cliPath,
+                "TERM": "xterm-256color",
+                "HOME": workDir.path,
+                "INPUTRC": inputrcCommented.path,
+                "PATH": "/opt/homebrew/bin:/usr/bin:/bin",
+            ]
+        )
+        defer { ptyOn.closeSession() }
+        #expect(ptyOn.waitUntil { ptyOn.transcript.contains("BBP> ") })
+        ptyOn.sendKeys("echo BP_STATE:$(bind -V | grep enable-bracketed-paste)\r")
+        #expect(ptyOn.waitUntil {
+            ptyOn.transcript.contains("BP_STATE:enable-bracketed-paste is set to `on'")
+        }, "Expected commented inputrc to keep enable-bracketed-paste on:\n\(ptyOn.transcript)")
+
+        // Scenario C: Unit-verify `_caron_inputrc_disables_bracketed_paste` parser edge cases
+        let inputrcCase = workDir.appendingPathComponent("inputrc_case")
+        try "  SET\tEnable-Bracketed-Paste  Off  # keep off\n".write(to: inputrcCase, atomically: true, encoding: .utf8)
+        let inputrcOverrideOn = workDir.appendingPathComponent("inputrc_override_on")
+        try "set enable-bracketed-paste off\nset enable-bracketed-paste on\n".write(to: inputrcOverrideOn, atomically: true, encoding: .utf8)
+
+        let parserCheck = Process()
+        parserCheck.executableURL = URL(fileURLWithPath: Self.bash5Path)
+        parserCheck.arguments = [
+            "-c",
+            """
+            source "\(bundledBash.path)"
+            INPUTRC="\(inputrcCase.path)" _caron_inputrc_disables_bracketed_paste && echo CASE_OFF=YES || echo CASE_OFF=NO
+            INPUTRC="\(inputrcCommented.path)" _caron_inputrc_disables_bracketed_paste && echo COMMENT_OFF=YES || echo COMMENT_OFF=NO
+            INPUTRC="\(inputrcOverrideOn.path)" _caron_inputrc_disables_bracketed_paste && echo OVERRIDE_ON_OFF=YES || echo OVERRIDE_ON_OFF=NO
+            """,
+        ]
+        parserCheck.environment = [
+            "CARON_FORCE_LOAD": "1",
+            "CARON_CLI": cliPath,
+            "HOME": workDir.path,
+            "PATH": "/opt/homebrew/bin:/usr/bin:/bin",
+        ]
+        let outPipe = Pipe()
+        parserCheck.standardOutput = outPipe
+        parserCheck.standardError = FileHandle.nullDevice
+        try parserCheck.run()
+        parserCheck.waitUntilExit()
+        let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        #expect(parserCheck.terminationStatus == 0)
+        #expect(out.contains("CASE_OFF=YES"), "Case-insensitive off not detected: \(out)")
+        #expect(out.contains("COMMENT_OFF=NO"), "Commented off was misdetected: \(out)")
+        #expect(out.contains("OVERRIDE_ON_OFF=NO"), "Last-directive-wins failed: \(out)")
+    }
 }

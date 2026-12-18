@@ -745,6 +745,51 @@ _caron_capture_rl_binding() {
   fi
 }
 
+_caron_inputrc_disables_bracketed_paste() {
+  local rc_file="${INPUTRC:-$HOME/.inputrc}"
+  [[ -r "$rc_file" ]] || rc_file="/etc/inputrc"
+  [[ -r "$rc_file" ]] || return 1
+
+  local state="" line trimmed val
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$trimmed" || "$trimmed" == \#* ]] && continue
+    if [[ "$trimmed" =~ ^[Ss][Ee][Tt][[:space:]]+[Ee][Nn][Aa][Bb][Ll][Ee]-[Bb][Rr][Aa][Cc][Kk][Ee][Tt][Ee][Dd]-[Pp][Aa][Ss][Tt][Ee][[:space:]]+([^[:space:]#]+) ]]; then
+      val="${BASH_REMATCH[1],,}"
+      case "$val" in
+        off|0|false) state="off" ;;
+        on|1|true)   state="on" ;;
+      esac
+    fi
+  done < "$rc_file"
+
+  [[ "$state" == "off" ]]
+}
+
+_caron_maybe_enable_bracketed_paste() {
+  local vars=""
+  vars="$(bind -V 2>/dev/null || true)"
+  # Already enabled — leave untouched.
+  if [[ "$vars" == *"enable-bracketed-paste is set to \`on'"* ]]; then
+    return 0
+  fi
+  # Respect explicit `set enable-bracketed-paste off` in ~/.inputrc / $INPUTRC.
+  if _caron_inputrc_disables_bracketed_paste; then
+    return 0
+  fi
+  # Bash 5.1+ (Readline 8.1+) enables bracketed paste by default; if Readline reports `off`,
+  # the user (via ~/.bashrc, $include, or terminal capability) disabled it deliberately.
+  if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    if [[ "$vars" == *"enable-bracketed-paste is set to \`off'"* ]]; then
+      return 0
+    fi
+  fi
+  # On Bash 4.3–5.0 where Readline defaults to `off` and user did not disable it in inputrc,
+  # enable bracketed paste so pastes do not trigger per-character bind -x calls.
+  bind 'set enable-bracketed-paste on' 2>/dev/null || true
+}
+
 _caron_install_bindings() {
   (( _CARON_BINDINGS_INSTALLED == 1 )) && return 0
   [[ $- == *i* ]] || return 0
@@ -765,8 +810,8 @@ _caron_install_bindings() {
   _caron_capture_rl_binding '\e[B' 'next-history'     _CARON_ORIG_DOWN_KIND  _CARON_ORIG_DOWN_VAL  "$dump_X" "$dump_s" "$dump_p"
   _caron_capture_rl_binding '\e'   ''                 _CARON_ORIG_ESC_KIND   _CARON_ORIG_ESC_VAL   "$dump_X" "$dump_s" "$dump_p"
 
-  # Ensure bracketed paste is enabled so pasted text never triggers per-character bind -x calls.
-  bind 'set enable-bracketed-paste on' 2>/dev/null || true
+  # Enable bracketed paste only if the user has not explicitly disabled it in ~/.inputrc.
+  _caron_maybe_enable_bracketed_paste
 
   # Build lookup of keys currently bound to `self-insert` so ~/.inputrc customizations
   # (e.g. `" ": magic-space`) are respected and never overwritten.
