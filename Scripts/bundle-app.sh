@@ -211,7 +211,10 @@ else
       | sed -E 's/.*"([^"]+)".*/\1/' || true)"
   fi
 
-  if [[ -n "$SIGN_IDENTITY" ]]; then
+  if [[ "$SIGN_IDENTITY" == "-" && "$ALLOW_ADHOC" -eq 1 ]]; then
+    echo "==> Signing Caron.app ad-hoc (explicit '-' + --allow-adhoc)."
+    sign_bundle_inside_out "-" 0 0
+  elif [[ -n "$SIGN_IDENTITY" ]]; then
     USE_TIMESTAMP="${CARON_SIGN_TIMESTAMP:-0}"
     if [[ "$SIGN_IDENTITY" == *"Developer ID Application"* ]]; then
       USE_TIMESTAMP=1
