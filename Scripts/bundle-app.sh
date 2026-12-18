@@ -85,9 +85,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.0</string>
+    <string>0.3.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -95,7 +95,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAccessibilityUsageDescription</key>
-    <string>Caron uses the macOS Accessibility API locally to find the terminal cursor position in Terminal.app and iTerm2 so the autocomplete popup appears directly below your cursor.</string>
+    <string>Caron uses the macOS Accessibility API locally to find the terminal cursor position in Terminal.app, iTerm2, and enabled experimental terminals so the autocomplete popup appears directly below your cursor.</string>
 </dict>
 </plist>
 EOF
@@ -130,5 +130,5 @@ else
 fi
 
 echo "==> Bundled successfully: $APP_BUNDLE"
-echo "    Launch app : open \"$APP_BUNDLE\""
-echo "    Install zsh: \"$MACOS_DIR/caron\" install"
+echo "    Launch app  : open \"$APP_BUNDLE\""
+echo "    Install hook: \"$MACOS_DIR/caron\" install --shell zsh   # or bash / fish"

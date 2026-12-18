@@ -16,17 +16,20 @@ O **Caron** é um aplicativo leve de barra de menus para macOS escrito em Swift 
 
 - **Visual nativo do macOS:** `NSPanel` `.floating` sem borda e não ativante (nunca rouba o foco do terminal) com blur nativo (`NSVisualEffectView`), cantos arredondados e troca automática entre modo claro e escuro do macOS com 4 temas originais em JSON (`Caron Mist`, `Caron Slate`, `Caron Ink`, `Caron Aurora`).
 - **Janela de Preferências em SwiftUI (`⌘,`):** Editor ao vivo de cores, fonte, raio, largura, altura de linha, opacidade e blur com pré-visualização interativa do overlay real; duplicação/reset de temas JSON personalizados; atalhos e ajuste de `CARON_KEYTIMEOUT`; terminais habilitados; e ativar/desativar por comando nos 716 comandos disponíveis.
-- **Integração Zsh sem travamentos e com auto-reload:** Usa os módulos nativos `zsh/net/socket`, `zsh/system`, `zsh/zselect` e `zle -F -w` sobre um Unix domain socket privado (`$TMPDIR/caron.sock`, com fallback para `/tmp/caron-<uid>/ipc.sock` caso `$TMPDIR` exceda 104 bytes). Recarrega automaticamente no `precmd` quando `init.zsh` é atualizado, ajusta `KEYTIMEOUT` no `precmd` para `Esc` instantâneo (~10 ms) e restaura no `preexec`. Se o app não estiver rodando, o shell funciona normalmente sem erros nem atrasos.
-- **Navegação previsível no teclado:**
+- **Integração Multi-Shell (Zsh, Bash ≥ 4.3, Fish 3.6+ / 4.x):**
+  - **Zsh:** Módulos nativos `zsh/net/socket`, `zsh/system`, `zsh/zselect` e `zle -F -w` (zero `fork` por tecla), auto-reload no `precmd` preservando widgets do usuário e `Esc` instantâneo via `KEYTIMEOUT`.
+  - **Bash (≥ 4.3 / 5.x via Homebrew):** Transporte persistente via FIFO (`caron bridge`, zero `fork` por tecla e sem ocupar o slot de `coproc`), macros de 2 passos no Readline, hooks não-destrutivos compatíveis com `bash-preexec`, `Starship`, `PROMPT_COMMAND` em array e `trap DEBUG` encadeado, preservação de `~/.inputrc` e bracketed paste, auto-reload e `Esc` instantâneo via `keyseq-timeout`.
+  - **Fish (3.6+ e 4.x):** Hooks nativos `self-insert` + `expand-abbr`, helper `caron ipc` com timeout rígido (zero spawn com app fechado), escaping próprio do Fish, auto-reload preservando atalhos do usuário e `Esc` instantâneo via `fish_escape_delay_ms`.
+- **Navegação previsível no teclado (idêntica no Zsh, Bash e Fish):**
   - Com o `BUFFER` vazio, o menu **nunca abre**, preservando `↑`/`↓` para navegar o histórico do shell.
   - `Tab` completa o item destacado (ou o primeiro item) sem executar a linha.
-  - `Enter` completa o item destacado e deixa o Zsh executar a linha (`acceptLine`); a 1ª sugestão só vem pré-selecionada quando completa uma palavra parcial (`cd doc` → `cd Documents/`). Sem destaque (ex.: `cd ` ou `cd Documents/`), `Enter` executa exatamente o que foi digitado.
-  - `Esc` fecha o menu na hora.
-- **Biblioteca completa do `withfig/autocomplete` no JavaScriptCore:** Empacota 1.468 specs compiladas (716 comandos raiz + aliases e sub-specs dinâmicas via `loadSpec`/`createVersionedSpec` para `git`, `npm`, `docker`, `kubectl`, `brew`, `cargo`, `aws`, `az`, `gcloud`, `dotnet`, `make`, `cd`, `ls`, etc.) num arquivo memory-mapped de 8,2 MB (`caron-specs.pack`). Suporta generators `script` + `postProcess`/`splitOn`, `async custom`, `generateSpec` e `filepaths`/`keyValue`/`valueList` com bloqueio estrito de comandos de rede, timeout e cache invalidado por `mtime`/TTL.
+  - `Enter` completa o item destacado e deixa o shell executar a linha (`acceptLine`); a 1ª sugestão só vem pré-selecionada quando completa uma palavra parcial (`cd doc` → `cd Documents/`). Sem destaque (ex.: `cd ` ou `cd Documents/`), `Enter` executa exatamente o que foi digitado.
+  - `Esc` fecha o menu na hora (~10 ms).
+- **Biblioteca completa do `withfig/autocomplete` no JavaScriptCore:** Empacota 1.468 specs compiladas (716 comandos raiz + aliases e sub-specs dinâmicas via `loadSpec`/`createVersionedSpec` para `git`, `npm`, `docker`, `kubectl`, `brew`, `cargo`, `aws`, `az`, `gcloud`, `dotnet`, `make`, `cd`, `ls`, etc.) num arquivo memory-mapped de 8,2 MB (`caron-specs.pack`) com cache LRU limitado no JSC. Suporta generators `script` + `postProcess`/`splitOn`, `async custom`, `generateSpec` e `filepaths`/`keyValue`/`valueList` com bloqueio estrito de comandos de rede, timeout e cache invalidado por `mtime`/TTL.
 - **Ordenação inteligente:** Subcomandos mais usados do `git` (`status`, `commit`, `push`, `pull`, `checkout`, `add`...) aparecem no topo em `git `; pastas e arquivos ficam em ordem alfabética (com pastas primeiro) quando nada foi digitado ainda; nomes de comando são filtrados apenas por prefixo; além de ranking por prefixo + fuzzy + frequência local.
-- **Escaping seguro para Zsh:** Escapa espaços, aspas, `$`, `` ` ``, `(`, `)`, `&`, `;`, `*`, `?`, `~` no meio de nomes e preserva Unicode (acentos, CJK, emojis) intactos.
+- **Escaping por shell (`ShellEscaper`):** Escapa espaços, aspas, `$`, `` ` ``, `(`, `)`, `&`, `;`, `*`, `?`, `~` no meio de nomes e preserva Unicode (acentos, CJK, emojis) usando regras POSIX para Zsh/Bash e regras nativas do Fish (`\'`/`\\` em aspas simples e `` ` ``/`!` literais em aspas duplas).
 - **Ícones e tags do Finder:** Usa `NSWorkspace.shared.icon(forFile:)` em resolução Retina (preservando ícones e cores personalizados das pastas no Finder com atualização automática por `mtime`), além de exibir as tags coloridas do Finder e SF Symbols para subcomandos, flags, branches, remotes e scripts.
-- **Terminais suportados:** `Terminal.app` e `iTerm2` via Accessibility API (`AXUIElement` + `kAXBoundsForRangeParameterizedAttribute`), com fallback geométrico (frame da janela + linha/coluna + tamanho da fonte).
+- **Terminais suportados e experimentais:** `Terminal.app` e `iTerm2` (suportados via Accessibility API exata), além de suporte experimental opt-in para `Ghostty`, `WezTerm` e terminal integrado do `VS Code`.
 
 ---
 
@@ -38,11 +41,33 @@ O **Caron** é um aplicativo leve de barra de menus para macOS escrito em Swift 
 
 ---
 
+## Matriz de Compatibilidade
+
+### Shells
+
+| Shell | Status | Versão mínima | Transporte | Limitações conhecidas |
+| :--- | :--- | :--- | :--- | :--- |
+| **Zsh** | **Suportado** | Zsh 5.9+ (padrão do macOS) | `zsocket` + `zle -F -w` nativos (0 forks/tecla) | Conjunto completo, incluindo clique com mouse no overlay |
+| **Bash** | **Suportado** | **Bash ≥ 4.3** (recomendado 5.x via `brew install bash`) | Bridge persistente via FIFO `caron bridge` (0 forks/tecla, sem usar `coproc`) | `/bin/bash` 3.2 do macOS não é suportado (sai silenciosamente); desativa automaticamente em `set -o vi` e `ble.sh`; multibyte/paste sincroniza na próxima tecla ASCII/controle; clique com mouse não injeta no Readline ocioso |
+| **Fish** | **Suportado** | **Fish 3.6+ e 4.x** (`brew install fish`) | `caron ipc` com timeout rígido (~3–4 ms/tecla; 0 forks offline) | Clique com mouse não injeta no prompt ocioso; Fish 4.x validado em PTY real e branch Fish 3.6 validado por testes unitários dedicados |
+
+### Terminais
+
+| Terminal | Bundle ID | Status | Posicionamento | Padrão | Limitações conhecidas |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Terminal.app** | `com.apple.Terminal` | **Suportado** | `AXBoundsForRange` exato + fallback geométrico (nunca usa DSR) | Ligado | — |
+| **iTerm2** | `com.googlecode.iterm2` | **Suportado** | `AXBoundsForRange` exato + fallback geométrico (nunca usa DSR) | Ligado | — |
+| **Ghostty** | `com.mitchellh.ghostty` | **Experimental** | Frame da superfície focada (`AXFocusedUIElement`) + DSR seguro (`\e[6n`) | Desligado (ativável em Preferências → Terminals) | Pula `AXBoundsForRange`/`AXVisibleCharacterRange` para evitar travamento da Issue #9932 em scrollbacks grandes; prompts multilinha complexos podem deslocar levemente |
+| **WezTerm** | `com.github.wez.wezterm` | **Experimental** | `wezterm cli list --format json` em cache 1× por prompt (timeout ≤ 30 ms) + delta em memória + fallback DSR | Desligado (ativável em Preferências → Terminals) | `wezterm cli list` não informa o offset `(x, y)` de splits secundários |
+| **VS Code (Terminal Integrado)** | `com.microsoft.VSCode` | **Experimental (opt-in)** | `AXManualAccessibility` + verificação de foco no terminal + frame do container + DSR seguro | **Desligado por padrão** | Ativar liga toda a árvore de acessibilidade do Electron (`AXManualAccessibility`), o que **pode deixar o VS Code mais lento** |
+
+---
+
 ## Requisitos
 
 - macOS 14.0 (Sonoma) ou superior (Apple Silicon e Intel)
 - Swift 6.0+ / Xcode Command Line Tools
-- Zsh 5.9+ (padrão do macOS)
+- Um dos shells suportados: Zsh 5.9+ (padrão do macOS), Bash ≥ 4.3 (`brew install bash`) ou Fish 3.6+ / 4.x (`brew install fish`)
 
 ---
 
@@ -91,19 +116,26 @@ open build/Caron.app
 
 ---
 
-## Instalação e Desinstalação no Zsh
+## Instalação e Desinstalação nos Shells
 
 Use a CLI `caron` empacotada no app:
 
 ```bash
-./build/Caron.app/Contents/MacOS/caron install
+# Zsh (~/.zshrc)
+./build/Caron.app/Contents/MacOS/caron install --shell zsh
+
+# Bash >= 4.3 (~/.bashrc ou ~/.bash_profile)
+./build/Caron.app/Contents/MacOS/caron install --shell bash
+
+# Fish 3.6+ / 4.x (~/.config/fish/config.fish)
+./build/Caron.app/Contents/MacOS/caron install --shell fish
 ```
 
 O comando `caron install`:
-1. Mostra exatamente o bloco que será adicionado ao final do `~/.zshrc`.
+1. Detecta a versão do shell (avisando se apenas o `/bin/bash` 3.2 do macOS estiver presente) e mostra exatamente o bloco a ser adicionado.
 2. Pede sua confirmação explícita (`[y/N]`).
-3. Cria um backup com data/hora (`~/.zshrc.caron-backup.<timestamp>`).
-4. Instala `~/.config/caron/init.zsh` e adiciona o bloco **depois** dos completions existentes no `~/.zshrc`, mantendo compatibilidade total com `source <(ng completion script)`, `compinit`, `oh-my-zsh`, `zsh-autosuggestions` e `fzf`.
+3. Cria um backup com data/hora (`*.caron-backup.<timestamp>`).
+4. Instala `~/.config/caron/init.<shell>` e adiciona o bloco **depois** das ferramentas existentes, mantendo compatibilidade com `ng completion`, `compinit`, `oh-my-zsh`, `zsh-autosuggestions`, `starship`, `bash-preexec`, `~/.inputrc` e `fzf`.
 
 Verificar o status a qualquer momento:
 
@@ -111,11 +143,28 @@ Verificar o status a qualquer momento:
 ./build/Caron.app/Contents/MacOS/caron status
 ```
 
-Desfazer tudo de forma limpa (cria backup, remove o bloco do `~/.zshrc` e apaga `~/.config/caron/init.zsh`):
+Desfazer tudo de forma limpa (um shell específico ou todos; cria backups, remove os blocos e apaga `~/.config/caron/init.*`):
 
 ```bash
-./build/Caron.app/Contents/MacOS/caron uninstall
+./build/Caron.app/Contents/MacOS/caron uninstall             # remove todos os shells instalados
+./build/Caron.app/Contents/MacOS/caron uninstall --shell bash
 ```
+
+---
+
+## Desempenho e Benchmarks
+
+Execute a suíte de benchmark reproduzível a qualquer momento:
+
+```bash
+swift run -c release caron-bench --check
+```
+
+Medições em Apple Silicon (macOS, build release, 1.468 specs / `caron-specs.pack` de 8,2 MB):
+- **Abertura (`SpecPackReader` mmap + warm-up de 4 specs):** ~22,6 ms no total, ~18,2 MB de RSS.
+- **Sugestões estáticas (meta p95 < 50 ms):** `0,03 ms` (catálogo `cd`) até `4,87 ms` (`aws `), com `git ` em `0,84 ms` p95.
+- **Sugestões com generators (meta p95 < 100 ms):** `git push origin ` `7,77 ms` frio / `0,23 ms` aquecido; `npm run ` `11,61 ms` frio / `0,49 ms` aquecido; `make ` `13,74 ms` frio / `1,03 ms` aquecido.
+- **Memória RSS após 50 specs variadas + 2.200 avaliações:** ~52,4 MB (limitada por cache LRU no JSC + `autoreleasepool`).
 
 ---
 

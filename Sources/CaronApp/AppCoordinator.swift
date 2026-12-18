@@ -9,7 +9,7 @@ import Themes
 /// Coordinates shell IPC sessions, debounced completion evaluation, overlay state, and focus monitoring.
 @MainActor
 public final class AppCoordinator {
-    public static let appVersion = "0.2.0"
+    public static let appVersion = "0.3.0"
 
     public let ipcServer: IPCServer
     public let completionEngine: CompletionEngine
