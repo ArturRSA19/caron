@@ -266,7 +266,7 @@ struct Phase3ShellPTYTests {
     }
 
     private final class PTYSession {
-        let masterFD: Int32
+        private(set) var masterFD: Int32
         let process: Process
         var transcript: String = ""
         /// When non-nil, simulates a real terminal replying to `\e[6n` with e.g. `\e[12;15R`.
@@ -334,8 +334,11 @@ struct Phase3ShellPTYTests {
                     kill(process.processIdentifier, SIGKILL)
                 }
             }
+            // Idempotent: closeSession() runs from both `defer` and `deinit`. Closing the same number
+            // twice would close whatever another concurrently running test opened in between.
             if masterFD >= 0 {
                 Darwin.close(masterFD)
+                masterFD = -1
             }
         }
 
@@ -1673,17 +1676,27 @@ struct Phase3ShellPTYTests {
             }
             #expect(bindRes == 0)
             #expect(listen(srvFD, 4) == 0)
+            _ = fcntl(srvFD, F_SETFL, fcntl(srvFD, F_GETFL, 0) | O_NONBLOCK)
 
             // Accept incoming connections and intentionally hold them open without replying.
-            let acceptThread = DispatchQueue(label: "test.frozen.daemon")
-            acceptThread.async {
+            // The loop polls a stop flag and must finish BEFORE srvFD is closed: a thread still blocked
+            // in accept() on a closed number would grab connections from other tests that reuse it.
+            let stopAccepting = ManagedAtomicFlag()
+            let acceptDone = DispatchSemaphore(value: 0)
+            DispatchQueue(label: "test.frozen.daemon").async {
                 var held: [Int32] = []
-                while true {
+                while !stopAccepting.isSet {
+                    var pfd = pollfd(fd: srvFD, events: Int16(POLLIN), revents: 0)
+                    guard poll(&pfd, 1, 20) > 0 else { continue }
                     let cfd = accept(srvFD, nil, nil)
-                    if cfd < 0 { break }
-                    held.append(cfd)
+                    if cfd >= 0 { held.append(cfd) }
                 }
                 for fd in held { Darwin.close(fd) }
+                acceptDone.signal()
+            }
+            defer {
+                stopAccepting.set()
+                acceptDone.wait()
             }
 
             let bundledZsh = try #require(ShellIntegrationManager.bundledZshInitURL())
@@ -1716,4 +1729,12 @@ struct Phase3ShellPTYTests {
             #expect((CFAbsoluteTimeGetCurrent() - t0) < 2.5)
         }
     }
+}
+
+/// Minimal thread-safe flag for test helper threads.
+final class ManagedAtomicFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    func set() { lock.lock(); value = true; lock.unlock() }
 }
