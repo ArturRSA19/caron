@@ -156,8 +156,12 @@ public final class CompletionEngine: @unchecked Sendable {
         return CompletionResult(parsed: parsed, suggestions: ranked, elapsedMs: elapsed(since: start))
     }
 
-    /// Formats a safe, properly Zsh-escaped insertion patch for accepting `suggestion`.
-    public func makeInsertionPatch(for suggestion: Suggestion, parsed: ParsedCommand) -> InsertionPatch {
+    /// Formats a safe, properly shell-escaped insertion patch for accepting `suggestion`.
+    public func makeInsertionPatch(
+        for suggestion: Suggestion,
+        parsed: ParsedCommand,
+        shell: ShellKind = .zsh
+    ) -> InsertionPatch {
         let replaceStart: Int
         let replaceEnd: Int
         let quoteStyle: QuoteStyle
@@ -177,14 +181,15 @@ public final class CompletionEngine: @unchecked Sendable {
             // Composite values like `--flag=` or `-- file.txt`: escape only the path/value portion if needed.
             if suggestion.insertValue.hasPrefix("-- ") {
                 let rest = String(suggestion.insertValue.dropFirst(3))
-                let escapedRest = ZshEscaper.escape(rest, quoteStyle: .none)
+                let escapedRest = ShellEscaper.escape(rest, shell: shell, quoteStyle: .none)
                 insertText = "-- \(escapedRest)\(suggestion.appendSpace ? " " : "")"
             } else {
                 insertText = suggestion.insertValue
             }
         } else {
-            insertText = ZshEscaper.formatInsertion(
+            insertText = ShellEscaper.formatInsertion(
                 value: suggestion.insertValue,
+                shell: shell,
                 quoteStyle: quoteStyle,
                 appendSpace: suggestion.appendSpace,
                 preserveLeadingTilde: suggestion.preserveLeadingTilde

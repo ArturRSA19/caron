@@ -20,7 +20,11 @@ public final class AppCoordinator {
 
     private struct SessionContext {
         var connectionID: IPCConnectionID
+        var shell: ShellKind = .zsh
+        var isEphemeral: Bool = false
+        var weztermPaneId: String?
         var latestSeq: Int = 0
+        var lastBuffer: String = ""
         var lastParsed: ParsedCommand?
         var pendingTask: Task<Void, Never>?
         var isMenuOpen: Bool = false
@@ -107,8 +111,11 @@ public final class AppCoordinator {
         switch event {
         case .message(let connID, let message):
             handleMessage(message, from: connID)
-        case .disconnected(_, let sessionId):
-            guard let sessionId else { return }
+        case .disconnected(let connID, let sessionId):
+            guard let sessionId, let existing = sessions[sessionId] else { return }
+            // Ephemeral sessions (Fish one-shot `caron ipc`) disconnect after every command;
+            // keep their popup state until commandStart / promptReady / dismiss / goodbye / focus loss.
+            guard !existing.isEphemeral, existing.connectionID == connID else { return }
             if let removed = sessions.removeValue(forKey: sessionId) {
                 removed.pendingTask?.cancel()
             }
@@ -123,6 +130,9 @@ public final class AppCoordinator {
         case .hello(let hello):
             var ctx = sessions[hello.sessionId] ?? SessionContext(connectionID: connID)
             ctx.connectionID = connID
+            ctx.shell = ShellKind(shellName: hello.shell)
+            if hello.ephemeral == true { ctx.isEphemeral = true }
+            if let pane = hello.weztermPaneId, !pane.isEmpty { ctx.weztermPaneId = pane }
             sessions[hello.sessionId] = ctx
             ipcServer.send(.helloAck(HelloAckMessage(appVersion: Self.appVersion)), to: connID)
 
@@ -136,6 +146,9 @@ public final class AppCoordinator {
             cancelAndCloseMenu(sessionId: msg.sessionId, seq: msg.seq, notifyShell: false)
 
         case .promptReady(let msg):
+            if let pane = msg.weztermPaneId, !pane.isEmpty {
+                sessions[msg.sessionId]?.weztermPaneId = pane
+            }
             cancelAndCloseMenu(sessionId: msg.sessionId, seq: msg.seq, notifyShell: false)
 
         case .goodbye(let msg):
@@ -151,7 +164,10 @@ public final class AppCoordinator {
     private func handleBufferUpdate(_ update: BufferUpdateMessage, from connID: IPCConnectionID) {
         var ctx = sessions[update.sessionId] ?? SessionContext(connectionID: connID)
         ctx.connectionID = connID
+        if let shellName = update.shell { ctx.shell = ShellKind(shellName: shellName) }
+        if update.ephemeral == true { ctx.isEphemeral = true }
         ctx.latestSeq = update.seq
+        ctx.lastBuffer = update.buffer
         ctx.pendingTask?.cancel()
 
         // Guard: disabled app or empty/whitespace BUFFER never opens the popup.
@@ -164,7 +180,7 @@ public final class AppCoordinator {
             if overlayController.activeSessionId == update.sessionId {
                 overlayController.hide()
             }
-            if wasOpen {
+            if wasOpen && !ctx.isEphemeral {
                 ipcServer.send(
                     .menuState(MenuStateMessage(seq: update.seq, open: false, itemCount: 0)),
                     to: connID
@@ -230,7 +246,7 @@ public final class AppCoordinator {
                 liveCtx.isMenuOpen = visible
                 self.sessions[sessionId] = liveCtx
 
-                if stateChanged {
+                if stateChanged && !liveCtx.isEphemeral {
                     self.ipcServer.send(
                         .menuState(MenuStateMessage(seq: seq, open: visible, itemCount: visible ? result.suggestions.count : 0)),
                         to: liveCtx.connectionID
@@ -243,21 +259,64 @@ public final class AppCoordinator {
     }
 
     private func handleKeyAction(_ msg: KeyActionMessage, from connID: IPCConnectionID) {
+        if var ctx = sessions[msg.sessionId] {
+            ctx.connectionID = connID
+            if let shellName = msg.shell { ctx.shell = ShellKind(shellName: shellName) }
+            if msg.ephemeral == true { ctx.isEphemeral = true }
+            sessions[msg.sessionId] = ctx
+        }
+
+        let expectReply = msg.expectReply ?? false
+
+        // If the shell sent a current buffer snapshot (Bash/Fish) and it is now empty/whitespace,
+        // never intercept arrows, Tab, or Enter.
+        if let incomingBuffer = msg.buffer,
+           incomingBuffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            closeMenuForSession(msg.sessionId, seq: msg.seq)
+            if expectReply || msg.action == .acceptTab || msg.action == .acceptEnter {
+                let fb: FallbackAction
+                switch msg.action {
+                case .up: fb = .historyUp
+                case .down: fb = .historyDown
+                case .acceptTab: fb = .completeWord
+                case .acceptEnter: fb = .acceptLine
+                case .dismiss: fb = .none
+                }
+                ipcServer.send(.noop(NoopMessage(seq: msg.seq, fallback: fb)), to: connID)
+            }
+            return
+        }
+
         let isActiveSession = (overlayController.activeSessionId == msg.sessionId)
+            && overlayController.isVisible
 
         switch msg.action {
         case .up:
             if isActiveSession {
                 overlayController.moveSelectionUp()
+                if expectReply {
+                    ipcServer.send(.noop(NoopMessage(seq: msg.seq, fallback: .none)), to: connID)
+                }
+            } else if expectReply {
+                ipcServer.send(.noop(NoopMessage(seq: msg.seq, fallback: .historyUp)), to: connID)
             }
 
         case .down:
             if isActiveSession {
                 overlayController.moveSelectionDown()
+                if expectReply {
+                    ipcServer.send(.noop(NoopMessage(seq: msg.seq, fallback: .none)), to: connID)
+                }
+            } else if expectReply {
+                ipcServer.send(.noop(NoopMessage(seq: msg.seq, fallback: .historyDown)), to: connID)
             }
 
         case .dismiss:
             cancelAndCloseMenu(sessionId: msg.sessionId, seq: msg.seq, notifyShell: false)
+            if expectReply {
+                ipcServer.send(.noop(NoopMessage(seq: msg.seq, fallback: .none)), to: connID)
+            }
 
         case .acceptTab:
             guard isActiveSession,
@@ -305,7 +364,8 @@ public final class AppCoordinator {
         to connID: IPCConnectionID,
         acceptLine: Bool = false
     ) {
-        let patch = completionEngine.makeInsertionPatch(for: suggestion, parsed: parsed)
+        let shell = sessions[sessionId]?.shell ?? .zsh
+        let patch = completionEngine.makeInsertionPatch(for: suggestion, parsed: parsed, shell: shell)
         completionEngine.recordAcceptance(command: parsed.command, suggestion: suggestion)
 
         let applyMsg = ApplyMessage(
@@ -342,8 +402,11 @@ public final class AppCoordinator {
         if overlayController.activeSessionId == sessionId {
             overlayController.hide()
         }
-        if notifyShell, let connID = sessions[sessionId]?.connectionID {
-            ipcServer.send(.menuState(MenuStateMessage(seq: seq, open: false, itemCount: 0)), to: connID)
+        if notifyShell,
+           let ctx = sessions[sessionId],
+           !ctx.isEphemeral
+        {
+            ipcServer.send(.menuState(MenuStateMessage(seq: seq, open: false, itemCount: 0)), to: ctx.connectionID)
         }
     }
 
@@ -353,8 +416,11 @@ public final class AppCoordinator {
         if overlayController.activeSessionId == sessionId {
             overlayController.hide()
         }
-        if wasOpen, let connID = sessions[sessionId]?.connectionID {
-            ipcServer.send(.menuState(MenuStateMessage(seq: seq, open: false, itemCount: 0)), to: connID)
+        if wasOpen,
+           let ctx = sessions[sessionId],
+           !ctx.isEphemeral
+        {
+            ipcServer.send(.menuState(MenuStateMessage(seq: seq, open: false, itemCount: 0)), to: ctx.connectionID)
         }
     }
 }

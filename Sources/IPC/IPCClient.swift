@@ -70,14 +70,27 @@ public final class IPCClient: @unchecked Sendable {
     }
 
     public func send(_ message: ShellToAppMessage, timeoutMs: Int32 = 200) throws {
-        guard fd >= 0 else { throw IPCProtocolError.disconnected }
         var payload = try message.encode()
         payload.append(0x0A)
+        try sendRawLine(payload, timeoutMs: timeoutMs)
+    }
 
+    /// Sends a pre-encoded NDJSON line (appending `\n` if missing) within an absolute deadline.
+    public func sendRawLine(_ rawLine: Data, timeoutMs: Int32 = 50) throws {
+        guard fd >= 0 else { throw IPCProtocolError.disconnected }
+        var payload = rawLine
+        if payload.last != 0x0A {
+            payload.append(0x0A)
+        }
+
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
         var offset = 0
         while offset < payload.count {
+            let remainingMs = Int32(max(0, deadline.timeIntervalSinceNow * 1000.0))
+            if remainingMs <= 0 { throw IPCProtocolError.timeout }
+
             var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-            let ready = poll(&pfd, 1, timeoutMs)
+            let ready = poll(&pfd, 1, remainingMs)
             if ready == 0 { throw IPCProtocolError.timeout }
             if ready < 0 { throw IPCProtocolError.systemCallFailed("poll", errno) }
 
@@ -95,6 +108,12 @@ public final class IPCClient: @unchecked Sendable {
     }
 
     public func receive(timeoutMs: Int32 = 500) throws -> AppToShellMessage {
+        let line = try receiveRawLine(timeoutMs: timeoutMs)
+        return try AppToShellMessage.decode(from: line)
+    }
+
+    /// Reads one raw NDJSON line (without trailing `\n`) within an absolute deadline.
+    public func receiveRawLine(timeoutMs: Int32 = 50) throws -> Data {
         guard fd >= 0 else { throw IPCProtocolError.disconnected }
 
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
@@ -104,7 +123,7 @@ public final class IPCClient: @unchecked Sendable {
             if let nl = readBuffer.firstIndex(of: 0x0A) {
                 let line = Data(readBuffer.prefix(upTo: nl))
                 readBuffer.removeSubrange(...nl)
-                return try AppToShellMessage.decode(from: line)
+                return line
             }
 
             let remainingMs = Int32(max(0, deadline.timeIntervalSinceNow * 1000.0))
@@ -127,6 +146,9 @@ public final class IPCClient: @unchecked Sendable {
             }
         }
     }
+
+    /// Underlying socket file descriptor (for event-loop bridging in `caron bridge`).
+    public var fileDescriptor: Int32 { fd }
 
     public func close() {
         if fd >= 0 {

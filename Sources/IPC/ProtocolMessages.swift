@@ -25,6 +25,8 @@ public struct HelloMessage: Codable, Sendable, Equatable {
     public let termProgram: String?
     public let columns: Int?
     public let lines: Int?
+    public let ephemeral: Bool?
+    public let weztermPaneId: String?
 
     public init(
         v: Int = ProtocolVersion.current,
@@ -35,7 +37,9 @@ public struct HelloMessage: Codable, Sendable, Equatable {
         tty: String,
         termProgram: String? = nil,
         columns: Int? = nil,
-        lines: Int? = nil
+        lines: Int? = nil,
+        ephemeral: Bool? = nil,
+        weztermPaneId: String? = nil
     ) {
         self.v = v
         self.type = "hello"
@@ -47,6 +51,8 @@ public struct HelloMessage: Codable, Sendable, Equatable {
         self.termProgram = termProgram
         self.columns = columns
         self.lines = lines
+        self.ephemeral = ephemeral
+        self.weztermPaneId = weztermPaneId
     }
 }
 
@@ -62,6 +68,8 @@ public struct BufferUpdateMessage: Codable, Sendable, Equatable {
     public let lines: Int?
     public let cursorRow: Int?
     public let cursorCol: Int?
+    public let ephemeral: Bool?
+    public let shell: String?
 
     public init(
         v: Int = ProtocolVersion.current,
@@ -73,7 +81,9 @@ public struct BufferUpdateMessage: Codable, Sendable, Equatable {
         columns: Int? = nil,
         lines: Int? = nil,
         cursorRow: Int? = nil,
-        cursorCol: Int? = nil
+        cursorCol: Int? = nil,
+        ephemeral: Bool? = nil,
+        shell: String? = nil
     ) {
         self.v = v
         self.type = "bufferUpdate"
@@ -86,6 +96,8 @@ public struct BufferUpdateMessage: Codable, Sendable, Equatable {
         self.lines = lines
         self.cursorRow = cursorRow
         self.cursorCol = cursorCol
+        self.ephemeral = ephemeral
+        self.shell = shell
     }
 }
 
@@ -95,18 +107,38 @@ public struct KeyActionMessage: Codable, Sendable, Equatable {
     public let sessionId: String
     public let seq: Int
     public let action: KeyActionKind
+    /// When `true`, the server always responds with `apply` or `noop` (including for `up`, `down`,
+    /// and `dismiss`), allowing synchronous shells (Bash, Fish) to query open menu state cleanly.
+    public let expectReply: Bool?
+    public let buffer: String?
+    public let cursor: Int?
+    public let cwd: String?
+    public let ephemeral: Bool?
+    public let shell: String?
 
     public init(
         v: Int = ProtocolVersion.current,
         sessionId: String,
         seq: Int,
-        action: KeyActionKind
+        action: KeyActionKind,
+        expectReply: Bool? = nil,
+        buffer: String? = nil,
+        cursor: Int? = nil,
+        cwd: String? = nil,
+        ephemeral: Bool? = nil,
+        shell: String? = nil
     ) {
         self.v = v
         self.type = "keyAction"
         self.sessionId = sessionId
         self.seq = seq
         self.action = action
+        self.expectReply = expectReply
+        self.buffer = buffer
+        self.cursor = cursor
+        self.cwd = cwd
+        self.ephemeral = ephemeral
+        self.shell = shell
     }
 }
 
@@ -116,18 +148,21 @@ public struct CommandStartMessage: Codable, Sendable, Equatable {
     public let sessionId: String
     public let seq: Int
     public let cwd: String
+    public let ephemeral: Bool?
 
     public init(
         v: Int = ProtocolVersion.current,
         sessionId: String,
         seq: Int,
-        cwd: String
+        cwd: String,
+        ephemeral: Bool? = nil
     ) {
         self.v = v
         self.type = "commandStart"
         self.sessionId = sessionId
         self.seq = seq
         self.cwd = cwd
+        self.ephemeral = ephemeral
     }
 }
 
@@ -139,6 +174,8 @@ public struct PromptReadyMessage: Codable, Sendable, Equatable {
     public let cwd: String
     public let columns: Int?
     public let lines: Int?
+    public let ephemeral: Bool?
+    public let weztermPaneId: String?
 
     public init(
         v: Int = ProtocolVersion.current,
@@ -146,7 +183,9 @@ public struct PromptReadyMessage: Codable, Sendable, Equatable {
         seq: Int,
         cwd: String,
         columns: Int? = nil,
-        lines: Int? = nil
+        lines: Int? = nil,
+        ephemeral: Bool? = nil,
+        weztermPaneId: String? = nil
     ) {
         self.v = v
         self.type = "promptReady"
@@ -155,6 +194,8 @@ public struct PromptReadyMessage: Codable, Sendable, Equatable {
         self.cwd = cwd
         self.columns = columns
         self.lines = lines
+        self.ephemeral = ephemeral
+        self.weztermPaneId = weztermPaneId
     }
 }
 
@@ -304,6 +345,8 @@ public enum FallbackAction: String, Codable, Sendable, Equatable {
     case none
     case acceptLine
     case completeWord
+    case historyUp
+    case historyDown
 }
 
 public struct NoopMessage: Codable, Sendable, Equatable {

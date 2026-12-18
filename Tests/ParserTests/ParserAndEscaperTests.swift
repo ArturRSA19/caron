@@ -174,4 +174,104 @@ struct ParserAndEscaperTests {
             #expect(evaluated == original, "Round-trip mismatch for '\(original)' -> '\(escaped)' -> '\(evaluated ?? "nil")'")
         }
     }
+
+    @Test("Fish escaping follows Fish single-quote, double-quote, and unquoted rules")
+    func fishEscaperRules() {
+        // Unquoted: Fish metacharacters (including %, ,, ^) and native \n / \t
+        #expect(ShellEscaper.escape("my file.txt", shell: .fish) == #"my\ file.txt"#)
+        #expect(ShellEscaper.escape("a%1,b^2~3", shell: .fish) == #"a\%1\,b\^2\~3"#)
+        #expect(ShellEscaper.escape("~/My Docs/a~1", shell: .fish, preserveLeadingTilde: true) == #"~/My\ Docs/a\~1"#)
+        #expect(ShellEscaper.escape("line1\nline2\tend", shell: .fish) == #"line1\nline2\tend"#)
+
+        // Single quotes: Fish uses \' and \\ inside single quotes (NOT POSIX '\''!)
+        let sgl = ShellEscaper.formatInsertion(
+            value: #"it's a \path $HOME"#,
+            shell: .fish,
+            quoteStyle: .single,
+            appendSpace: true
+        )
+        #expect(sgl == #"'it\'s a \\path $HOME' "#)
+
+        // Double quotes: Fish only escapes ", \, $ (backticks and ! stay literal)
+        let dbl = ShellEscaper.formatInsertion(
+            value: #"say "hi" $USER \ `cmd` !"#,
+            shell: .fish,
+            quoteStyle: .double,
+            appendSpace: true
+        )
+        #expect(dbl == #""say \"hi\" \$USER \\ `cmd` !" "#)
+    }
+
+    @Test("Escaped strings round-trip identically through real Bash 5 and Fish shells")
+    func bashAndFishRealShellRoundTrip() throws {
+        let trickyInputs = [
+            "simple.txt",
+            "folder with spaces/sub file.txt",
+            "it's \"both\" quotes",
+            "price$100`id`(sub)&bg;cmd*glob?one",
+            "backup~1~file.txt",
+            "feat/fix~2#issue[0]%job,brace{a,b}^caret",
+            "relatório café çãõ.md",
+            "日本語_🚀_(v1).txt",
+            "back\\slash\\path",
+        ]
+
+        // Real Bash 5 round-trip (unquoted, double-quoted, single-quoted)
+        let bashPath = FileManager.default.fileExists(atPath: "/opt/homebrew/bin/bash")
+            ? "/opt/homebrew/bin/bash"
+            : "/bin/bash"
+        for original in trickyInputs {
+            for style in [QuoteStyle.none, .double, .single] {
+                let inserted = ShellEscaper.formatInsertion(
+                    value: original,
+                    shell: .bash,
+                    quoteStyle: style,
+                    appendSpace: true
+                ).trimmingCharacters(in: .whitespaces)
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: bashPath)
+                proc.arguments = ["--noprofile", "--norc", "-c", "printf '%s' \(inserted)"]
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = FileHandle.nullDevice
+                try proc.run()
+                proc.waitUntilExit()
+                let evaluated = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
+                #expect(proc.terminationStatus == 0, "bash failed for '\(original)' style=\(style)")
+                #expect(evaluated == original, "bash mismatch (\(style)): '\(original)' -> '\(inserted)' -> '\(evaluated ?? "nil")'")
+            }
+        }
+
+        // Real Fish round-trip (unquoted, double-quoted, single-quoted)
+        let fishPath = "/opt/homebrew/bin/fish"
+        if FileManager.default.fileExists(atPath: fishPath) {
+            let fakeHome = FileManager.default.temporaryDirectory
+                .appendingPathComponent("caron-fish-esc-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+            for original in trickyInputs {
+                for style in [QuoteStyle.none, .double, .single] {
+                    let inserted = ShellEscaper.formatInsertion(
+                        value: original,
+                        shell: .fish,
+                        quoteStyle: style,
+                        appendSpace: true
+                    ).trimmingCharacters(in: .whitespaces)
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: fishPath)
+                    proc.arguments = ["--no-config", "-c", "printf '%s' \(inserted)"]
+                    proc.environment = ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+                    let pipe = Pipe()
+                    proc.standardOutput = pipe
+                    proc.standardError = FileHandle.nullDevice
+                    try proc.run()
+                    proc.waitUntilExit()
+                    let evaluated = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
+                    #expect(proc.terminationStatus == 0, "fish failed for '\(original)' style=\(style)")
+                    #expect(evaluated == original, "fish mismatch (\(style)): '\(original)' -> '\(inserted)' -> '\(evaluated ?? "nil")'")
+                }
+            }
+        }
+    }
 }
