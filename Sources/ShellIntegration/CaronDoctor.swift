@@ -344,6 +344,15 @@ public enum CaronDoctor {
                     fixHint: "Open System Settings → Privacy & Security → Accessibility and enable Caron. If Caron is already toggled ON from an older build, remove it with (−) and re-add it with (+)."
                 ))
             }
+        } else if ping.responded {
+            checks.append(DoctorCheckItem(
+                id: "accessibility",
+                category: "Runtime & Accessibility",
+                label: "Accessibility Permission",
+                status: .warn,
+                detail: "Running Caron (v\(ping.appVersion ?? "older")) did not report Accessibility status",
+                fixHint: "Restart Caron.app (v0.5.0+) and re-run `caron doctor`."
+            ))
         } else {
             checks.append(DoctorCheckItem(
                 id: "accessibility",
