@@ -246,7 +246,7 @@ _caron_json_get_literal() {
     return 1
   fi
   local rest="${line:${#prefix}+${#needle}}"
-  rest="${rest%%[,}]*}"
+  rest="${rest%%[,\}]*}"
   rest="${rest// /}"
   _CARON_REPLY="$rest"
   return 0
@@ -257,11 +257,11 @@ _caron_json_get_literal() {
 _caron_bridge_stop() {
   if [[ -n "$_CARON_WFD" ]]; then
     printf 'X\n' >&"$_CARON_WFD" 2>/dev/null || true
-    exec {_CARON_WFD}>&- 2>/dev/null || true
+    exec {_CARON_WFD}>&- || true
     _CARON_WFD=""
   fi
   if [[ -n "$_CARON_RFD" ]]; then
-    exec {_CARON_RFD}<&- 2>/dev/null || true
+    exec {_CARON_RFD}<&- || true
     _CARON_RFD=""
   fi
 }
@@ -308,7 +308,8 @@ _caron_ensure_bridge() {
   fi
 
   # Open O_RDWR (`<>`) so Bash never blocks if bridge startup fails.
-  if ! exec {_CARON_WFD}<>"$fifo_in" {_CARON_RFD}<>"$fifo_out" 2>/dev/null; then
+  # Never attach `2>/dev/null` directly to bare `exec` or stderr (and PS1!) gets permanently muted.
+  if ! exec {_CARON_WFD}<>"$fifo_in" {_CARON_RFD}<>"$fifo_out"; then
     rm -rf "$tmpdir" 2>/dev/null || true
     _CARON_WFD=""
     _CARON_RFD=""
@@ -405,7 +406,7 @@ _caron_maybe_query_dsr() {
   _caron_needs_dsr || { _CARON_DSR_DONE=1; return 0; }
 
   local dsr_out="" rc=0
-  dsr_out="$("$_CARON_CLI" dsr --timeout-ms 35 2>/dev/null)" || rc=$?
+  dsr_out="$("$_CARON_CLI" dsr --timeout-ms 50 2>/dev/null)" || rc=$?
 
   if (( rc == 2 )); then
     # Typeahead was already queued; skip DSR for this keystroke and retry once idle.
@@ -458,12 +459,13 @@ _caron_send_buffer_update() {
     return 0
   fi
 
-  _caron_maybe_query_dsr
-
   local dedup_key="${READLINE_POINT}:${PWD}:${READLINE_LINE}"
   [[ "$dedup_key" == "$_CARON_LAST_SENT_KEY" ]] && return 0
 
-  _CARON_LAST_SENT_KEY="$dedup_key"
+  _caron_ensure_bridge || return 0
+  _caron_maybe_query_dsr
+
+  _CARON_LAST_SENT_KEY="${READLINE_POINT}:${PWD}:${READLINE_LINE}"
   (( _CARON_SEQ += 1 ))
 
   local esc_sid esc_buf esc_cwd
@@ -687,11 +689,16 @@ _caron_capture_rl_binding() {
     return 0
   fi
 
+  local prefix="\"${key_pat}\": "
+  local plen=${#prefix}
+  local prefix_X="\"${key_pat}\" "
+  local plen_X=${#prefix_X}
   local line val
-  # 1. Check `bind -X` (shell function bindings)
+
+  # 1. Check `bind -X` (shell function bindings; format is `"key" "command"` with NO colon)
   while IFS= read -r line; do
-    if [[ "$line" == "\"${key_pat}\": "* ]]; then
-      val="${line#\"${key_pat}\": }"
+    if [[ "${line:0:plen_X}" == "$prefix_X" ]]; then
+      val="${line:plen_X}"
       val="${val#\"}"
       val="${val%\"}"
       if [[ "$val" != _caron_* ]]; then
@@ -704,11 +711,11 @@ _caron_capture_rl_binding() {
 
   # 2. Check `bind -s` (Readline macros)
   while IFS= read -r line; do
-    if [[ "$line" == "\"${key_pat}\": "* ]]; then
-      val="${line#\"${key_pat}\": }"
+    if [[ "${line:0:plen}" == "$prefix" ]]; then
+      val="${line:plen}"
       val="${val#\"}"
       val="${val%\"}"
-      if [[ "$val" != *'\C-x\x1'* ]]; then
+      if [[ "$val" != *'\C-x\x1'* && "$val" != *'\C-x\C-'* ]]; then
         printf -v "$out_kind_var" '%s' "macro"
         printf -v "$out_val_var" '%s' "$val"
         return 0
@@ -718,8 +725,8 @@ _caron_capture_rl_binding() {
 
   # 3. Check `bind -p` (Readline functions)
   while IFS= read -r line; do
-    if [[ "$line" == "\"${key_pat}\": "* ]]; then
-      val="${line#\"${key_pat}\": }"
+    if [[ "${line:0:plen}" == "$prefix" ]]; then
+      val="${line:plen}"
       if [[ -n "$val" && "$val" != "self-insert" ]]; then
         printf -v "$out_kind_var" '%s' "func"
         printf -v "$out_val_var" '%s' "$val"
@@ -908,10 +915,11 @@ _caron_debug_trap() {
     _caron_rc=$?
   fi
 
-  # Fire `_caron_preexec` at most once per interactive command, never during PROMPT_COMMAND hooks.
-  if (( _CARON_PROMPT_ACTIVE == 1 )); then
+  # Fire `_caron_preexec` at most once per interactive command, never during `bind -x`
+  # callbacks (where READLINE_LINE is set) or during PROMPT_COMMAND hooks.
+  if (( _CARON_PROMPT_ACTIVE == 1 )) && [[ -z "${READLINE_LINE+x}" ]]; then
     case "${BASH_COMMAND:-}" in
-      *_caron_precmd*|*_caron_debug_trap*|*starship_precmd*)
+      *_caron_*|*starship_precmd*)
         ;;
       *)
         _CARON_PROMPT_ACTIVE=0

@@ -388,13 +388,31 @@ enum CLIIPCHelpers {
             i += 1
         }
 
-        let ttyFD = Darwin.open("/dev/tty", O_RDWR | O_NOCTTY)
+        let ttyFD = Darwin.open("/dev/tty", O_RDWR | O_NOCTTY | O_NONBLOCK)
         guard ttyFD >= 0 else { return 1 }
         defer { Darwin.close(ttyFD) }
 
+        func waitReadable(timeoutMs ms: Int32) -> Bool {
+            var tv = timeval(
+                tv_sec: Int(ms / 1000),
+                tv_usec: __darwin_suseconds_t((ms % 1000) * 1000)
+            )
+            var readSet = fd_set()
+            let intOffset = Int(ttyFD / 32)
+            let bitMask = Int32(1 << (ttyFD % 32))
+            withUnsafeMutableBytes(of: &readSet) { raw in
+                raw.initializeMemory(as: UInt8.self, repeating: 0)
+                let words = raw.bindMemory(to: Int32.self)
+                if intOffset >= 0 && intOffset < words.count {
+                    words[intOffset] |= bitMask
+                }
+            }
+            let r = select(ttyFD + 1, &readSet, nil, nil, &tv)
+            return r > 0
+        }
+
         // First line of defense: if user already typed ahead, do NOT emit `\e[6n` at all!
-        var preCheck = pollfd(fd: ttyFD, events: Int16(POLLIN), revents: 0)
-        if poll(&preCheck, 1, 0) > 0 && (preCheck.revents & Int16(POLLIN)) != 0 {
+        if waitReadable(timeoutMs: 0) {
             return 2
         }
 
@@ -403,9 +421,10 @@ enum CLIIPCHelpers {
 
         var rawTerm = origTerm
         rawTerm.c_lflag &= ~UInt(ICANON | ECHO)
-        // VMIN = 0, VTIME = 0
+        // CRITICAL on macOS/XNU: VMIN must be 1 (NOT 0). With VMIN=0, poll()/select() report a
+        // TTY as immediately readable even when empty, causing read() to return 0 before DSR replies.
         withUnsafeMutableBytes(of: &rawTerm.c_cc) { ptr in
-            ptr[Int(VMIN)] = 0
+            ptr[Int(VMIN)] = 1
             ptr[Int(VTIME)] = 0
         }
         // TCSANOW (never TCSAFLUSH) preserves any bytes queued concurrently.
@@ -413,8 +432,7 @@ enum CLIIPCHelpers {
         defer { _ = tcsetattr(ttyFD, TCSANOW, &origTerm) }
 
         // Re-check immediately after disabling echo in case a key arrived between open and tcsetattr.
-        var postCheck = pollfd(fd: ttyFD, events: Int16(POLLIN), revents: 0)
-        if poll(&postCheck, 1, 0) > 0 && (postCheck.revents & Int16(POLLIN)) != 0 {
+        if waitReadable(timeoutMs: 0) {
             return 2
         }
 
@@ -433,9 +451,7 @@ enum CLIIPCHelpers {
             if remaining <= 0 {
                 break
             }
-            var pfd = pollfd(fd: ttyFD, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&pfd, 1, remaining)
-            if ready <= 0 {
+            if !waitReadable(timeoutMs: remaining) {
                 break
             }
             let n = Darwin.read(ttyFD, &byte, 1)
@@ -448,7 +464,9 @@ enum CLIIPCHelpers {
                 if captured.count >= 256 {
                     break
                 }
-            } else if n <= 0 {
+            } else if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                continue
+            } else {
                 break
             }
         }

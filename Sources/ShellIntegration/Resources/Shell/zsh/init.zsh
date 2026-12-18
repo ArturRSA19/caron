@@ -90,7 +90,7 @@ _caron_maybe_query_dsr() {
   fi
 
   local dsr_out="" rc=0
-  dsr_out="$("$_CARON_CLI_PATH" dsr --timeout-ms 35 2>/dev/null)" || rc=$?
+  dsr_out="$("$_CARON_CLI_PATH" dsr --timeout-ms 50 2>/dev/null)" || rc=$?
   if (( rc == 2 )); then
     # Typeahead already queued on TTY; skip DSR cleanly and retry once idle.
     return 0
@@ -117,17 +117,15 @@ _caron_maybe_query_dsr() {
       fi
     fi
     if [[ -n "$line2" ]]; then
-      local i=1 len=${#line2} bh ch text=""
+      local i=1 len=${#line2} bh ch raw_ta=""
       while (( i + 1 <= len )); do
         bh="${line2[i,i+1]}"
-        if (( 16#$bh >= 32 && 16#$bh != 127 )); then
-          printf -v ch "\\x${bh}"
-          text+="$ch"
-        fi
+        printf -v ch "\\x${bh}"
+        raw_ta+="$ch"
         (( i += 2 ))
       done
-      if [[ -n "$text" ]]; then
-        LBUFFER+="$text"
+      if [[ -n "$raw_ta" ]]; then
+        zle -U "$raw_ta" 2>/dev/null || LBUFFER+="$raw_ta"
       fi
     fi
   fi
@@ -499,13 +497,12 @@ _caron_send_buffer_update() {
     return 0
   fi
 
-  _caron_maybe_query_dsr
-
   local dedup_key="${CURSOR}:${PWD}:${BUFFER}"
   [[ "$dedup_key" == "$_CARON_LAST_SENT_KEY" ]] && return 0
 
   _caron_ensure_connected || return 0
-  _CARON_LAST_SENT_KEY="$dedup_key"
+  _caron_maybe_query_dsr
+  _CARON_LAST_SENT_KEY="${CURSOR}:${PWD}:${BUFFER}"
   (( _CARON_SEQ++ ))
 
   local esc_sid esc_buf esc_cwd

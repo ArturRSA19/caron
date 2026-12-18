@@ -281,10 +281,13 @@ function _caron_inject_hex_typeahead --argument-names hex
     set -l len (string length -- "$hex")
     set -l i 1
     set -l text ""
+    set -l had_enter 0
     while test (math "$i + 1") -le $len
         set -l bh (string sub -s $i -l 2 -- "$hex")
         set -l val (math "0x$bh" 2>/dev/null; or echo 0)
-        if test $val -ge 32; and test $val -ne 127
+        if test $val -eq 13; or test $val -eq 10
+            set had_enter 1
+        else if test $val -ge 32; and test $val -ne 127
             set -l ch (printf "\\x$bh")
             set text "$text$ch"
         end
@@ -292,6 +295,9 @@ function _caron_inject_hex_typeahead --argument-names hex
     end
     if test -n "$text"
         commandline -i -- "$text"
+    end
+    if test $had_enter -eq 1
+        commandline -f execute
     end
 end
 
@@ -304,7 +310,7 @@ function _caron_maybe_query_dsr
         return 0
     end
 
-    set -l dsr_lines ("$_caron_cli" dsr --timeout-ms 35 2>/dev/null)
+    set -l dsr_lines ("$_caron_cli" dsr --timeout-ms 50 2>/dev/null)
     set -l rc $status
     if test $rc -eq 2
         # User already has typeahead queued; skip DSR cleanly and retry once idle.
@@ -355,16 +361,24 @@ function _caron_send_buffer_update
         return 0
     end
 
+    set -l dedup_key "$cur:$PWD:$buf"
+    if test "$dedup_key" = "$_caron_last_sent_key"
+        return 0
+    end
+
+    # Only query DSR when Caron's socket is actually present (zero DSR overhead when app is closed).
+    set -l sock (_caron_resolve_socket)
+    if not test -S "$sock"
+        set -g _caron_backoff_skips 0
+        return 0
+    end
+
     _caron_maybe_query_dsr
     # Re-read buffer/cursor in case mid-flight typeahead was injected by DSR.
     set buf (commandline -b | string collect)
     set cur (commandline -C)
 
-    set -l dedup_key "$cur:$PWD:$buf"
-    if test "$dedup_key" = "$_caron_last_sent_key"
-        return 0
-    end
-    set -g _caron_last_sent_key "$dedup_key"
+    set -g _caron_last_sent_key "$cur:$PWD:$buf"
     set -g _caron_seq (math "$_caron_seq + 1")
 
     set -l esc_sid (_caron_json_escape "$_caron_session_id")
@@ -491,12 +505,12 @@ function _caron_bind_key_args --argument-names logical_key
             case enter;     echo '\r'
             case escape;    echo '\e'
             case ctrl_g;    echo '\cg'
-            case up;        printf '%s\n' -k up
-            case down;      printf '%s\n' -k down
-            case left;      printf '%s\n' -k left
-            case right;     printf '%s\n' -k right
-            case backspace; printf '%s\n' -k backspace
-            case delete;    printf '%s\n' -k dc
+            case up;        printf '%s\n' -- -k up
+            case down;      printf '%s\n' -- -k down
+            case left;      printf '%s\n' -- -k left
+            case right;     printf '%s\n' -- -k right
+            case backspace; printf '%s\n' -- -k backspace
+            case delete;    printf '%s\n' -- -k dc
         end
     end
 end
@@ -650,7 +664,14 @@ function _caron_install_bindings
     bind $mode_args '' self-insert _caron_on_keystroke 2>/dev/null
 
     if test $_caron_fish_v4 -eq 1
-        # Fish 4.x named-key syntax
+        # Fish 4.x named-key syntax (note: space and command terminators override `""` in Fish presets
+        # to expand abbreviations, so bind them explicitly while preserving `expand-abbr`).
+        bind $mode_args space     self-insert expand-abbr _caron_on_keystroke 2>/dev/null
+        bind $mode_args ';'       self-insert expand-abbr _caron_on_keystroke 2>/dev/null
+        bind $mode_args '|'       self-insert expand-abbr _caron_on_keystroke 2>/dev/null
+        bind $mode_args '&'       self-insert expand-abbr _caron_on_keystroke 2>/dev/null
+        bind $mode_args '>'       self-insert expand-abbr _caron_on_keystroke 2>/dev/null
+        bind $mode_args '<'       self-insert expand-abbr _caron_on_keystroke 2>/dev/null
         bind $mode_args backspace backward-delete-char _caron_on_keystroke 2>/dev/null
         bind $mode_args delete    delete-char _caron_on_keystroke 2>/dev/null
         bind $mode_args left      backward-char _caron_on_keystroke 2>/dev/null
@@ -667,6 +688,12 @@ function _caron_install_bindings
         end
     else
         # Fish 3.6–3.x legacy escape & `-k` syntax
+        bind $mode_args ' '          expand-abbr self-insert _caron_on_keystroke 2>/dev/null
+        bind $mode_args ';'          expand-abbr self-insert _caron_on_keystroke 2>/dev/null
+        bind $mode_args '|'          expand-abbr self-insert _caron_on_keystroke 2>/dev/null
+        bind $mode_args '&'          expand-abbr self-insert _caron_on_keystroke 2>/dev/null
+        bind $mode_args '>'          expand-abbr self-insert _caron_on_keystroke 2>/dev/null
+        bind $mode_args '<'          expand-abbr self-insert _caron_on_keystroke 2>/dev/null
         bind $mode_args \x7f         backward-delete-char _caron_on_keystroke 2>/dev/null
         bind $mode_args -k backspace backward-delete-char _caron_on_keystroke 2>/dev/null
         bind $mode_args -k dc        delete-char _caron_on_keystroke 2>/dev/null
