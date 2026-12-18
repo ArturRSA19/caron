@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.1] — Released
+
+### Fixed
+- **VS Code integrated terminal: suggestions missing on the first keystrokes.** After reopening VS Code (relaunch or restoring a minimized window) or clicking back into the terminal from the editor, typing `cd ` showed nothing until the line was retyped. Caron now turns VS Code's accessibility on as soon as VS Code becomes the active app (instead of on the first keystroke), checks the real `AXManualAccessibility` value before each lookup (VS Code ignores the request while still launching), keeps it on while VS Code is frontmost (released when you switch to another app), and keeps retrying the popup until VS Code's accessibility tree is ready (up to 3 s).
+
+---
+
 ## [1.0.0] — Released
 
 ### Added

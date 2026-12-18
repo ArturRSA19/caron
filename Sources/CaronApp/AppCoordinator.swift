@@ -115,6 +115,18 @@ public final class AppCoordinator {
             self?.handleVSCodeFocusChanged(pid: pid)
         }
 
+        focusMonitor.onVSCodeActivated = { [weak self] pid in
+            self?.overlayController.cursorLocator.enableVSCodeManualAccessibility(pid: pid)
+            // Right after launch VS Code may ignore the request: ask again a couple of times.
+            Task { @MainActor [weak self] in
+                for delay in [1.0, 2.5] {
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+                    self?.overlayController.cursorLocator.enableVSCodeManualAccessibility(pid: pid)
+                }
+            }
+        }
+
         focusMonitor.onVSCodeDeactivated = { [weak self] in
             self?.overlayController.cursorLocator.releaseVSCodeManualAccessibilityIfSafe()
         }
@@ -340,9 +352,16 @@ public final class AppCoordinator {
         hint: TerminalGeometryHint,
         preselect: Bool
     ) {
+        // Keep trying at least ~0.7 s, and until VS Code's accessibility warm-up is over (+0.6 s),
+        // capped at 3 s. A newer keystroke (different seq) cancels this loop.
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let warmUp = pid.flatMap { overlayController.cursorLocator.vscodeAXWarmUpRemaining(pid: $0) } ?? 0
+        let deadline = Date().addingTimeInterval(min(3.0, max(0.7, warmUp + 0.6)))
         Task { @MainActor [weak self] in
-            for delayMs in [60, 120, 200, 320] {
+            var delayMs = 60
+            while Date() < deadline {
                 try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                delayMs = min(delayMs + 40, 150)
                 guard let self, let ctx = self.sessions[sessionId], ctx.latestSeq == seq else { return }
                 if self.presentMenu(
                     suggestions: suggestions,
@@ -499,7 +518,6 @@ public final class AppCoordinator {
         }
         if !locator.isVSCodeFocusStillInTerminal(pid: pid) {
             hideActiveOverlayAndNotifyShell()
-            locator.releaseVSCodeManualAccessibilityIfSafe(pid: pid)
         }
     }
 

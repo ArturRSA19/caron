@@ -9,6 +9,8 @@ public final class TerminalFocusMonitor {
     public var onShouldHide: (() -> Void)?
     /// Fired when VS Code's focused UI element changes (e.g. terminal -> editor/sidebar/palette/tab).
     public var onVSCodeFocusChanged: ((pid_t) -> Void)?
+    /// Fired when VS Code becomes the frontmost app (and is an enabled terminal).
+    public var onVSCodeActivated: ((pid_t) -> Void)?
     /// Fired when VS Code loses frontmost application focus.
     public var onVSCodeDeactivated: (() -> Void)?
     public var enabledTerminalBundleIDs: Set<String> = CursorLocator.defaultSupportedTerminals
@@ -38,6 +40,8 @@ public final class TerminalFocusMonitor {
                 self.onShouldHide?()
                 if bundleID != CursorLocator.vscodeBundleID {
                     self.onVSCodeDeactivated?()
+                } else if let pid, self.enabledTerminalBundleIDs.contains(CursorLocator.vscodeBundleID) {
+                    self.onVSCodeActivated?(pid)
                 }
                 self.updateAXObserver(pid: pid, bundleID: bundleID)
             }
@@ -85,6 +89,11 @@ public final class TerminalFocusMonitor {
         }
 
         if let front = NSWorkspace.shared.frontmostApplication {
+            if front.bundleIdentifier == CursorLocator.vscodeBundleID,
+               enabledTerminalBundleIDs.contains(CursorLocator.vscodeBundleID)
+            {
+                onVSCodeActivated?(front.processIdentifier)
+            }
             updateAXObserver(pid: front.processIdentifier, bundleID: front.bundleIdentifier)
         }
     }

@@ -4,7 +4,7 @@ import IPC
 import Parser
 
 public enum CaronBuildInfo {
-    public static let version = "1.0.0"
+    public static let version = "1.0.1"
 }
 
 // MARK: - Diagnostic Report Models (Sanitized, Zero PII)

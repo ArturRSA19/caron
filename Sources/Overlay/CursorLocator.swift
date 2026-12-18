@@ -199,6 +199,28 @@ public final class CursorLocator {
         }
     }
 
+    /// Turns `AXManualAccessibility` on for VS Code (if Caron hasn't already, and no other assistive
+    /// tool did). Called as soon as VS Code becomes the active app, so Chromium's accessibility tree is
+    /// ready by the time the user types in the integrated terminal.
+    public func enableVSCodeManualAccessibility(pid: pid_t) {
+        guard AXIsProcessTrusted() else { return }
+        let appElement = AXUIElementCreateApplication(pid)
+        // Always check the real value: VS Code ignores the request while it is still launching,
+        // so remembering "already enabled" is not enough.
+        var current: CFTypeRef?
+        let isOn = AXUIElementCopyAttributeValue(appElement, "AXManualAccessibility" as CFString, &current) == .success
+            && (current as? Bool) == true
+        if isOn {
+            // Turned on by another assistive tool: use it but never turn it off later.
+            if !enabledManualAXPIDs.contains(pid) { foreignManualAXPIDs.insert(pid) }
+            return
+        }
+        foreignManualAXPIDs.remove(pid)
+        _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        enabledManualAXPIDs.insert(pid)
+        manualAXEnabledAt[pid] = Date()
+    }
+
     /// Seconds left in the warm-up window after Caron turned `AXManualAccessibility` on for `pid`
     /// (Chromium's tree is incomplete and focus checks are unreliable then), or nil if not warming up.
     public func vscodeAXWarmUpRemaining(pid: pid_t) -> TimeInterval? {
@@ -654,19 +676,7 @@ public final class CursorLocator {
         guard AXIsProcessTrusted() else { return nil }
 
         let appElement = AXUIElementCreateApplication(pid)
-        if !enabledManualAXPIDs.contains(pid) && !foreignManualAXPIDs.contains(pid) {
-            // If another assistive tool already turned it on, use it but never turn it off later.
-            var current: CFTypeRef?
-            if AXUIElementCopyAttributeValue(appElement, "AXManualAccessibility" as CFString, &current) == .success,
-               let flag = current as? Bool, flag
-            {
-                foreignManualAXPIDs.insert(pid)
-            } else {
-                _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-                enabledManualAXPIDs.insert(pid)
-                manualAXEnabledAt[pid] = Date()
-            }
-        }
+        enableVSCodeManualAccessibility(pid: pid)
 
         guard let focused = copyFocusedElement(from: appElement) else {
             // Brief grace fallback if Chromium is still spinning up its AX tree right after `false -> true`.
@@ -690,10 +700,10 @@ public final class CursorLocator {
 
         let chain = collectVSCodeAncestorSnapshots(startingAt: focused, maxDepth: 10)
         guard let resolved = Self.resolveVSCodeTerminalCaretRect(ancestorChain: chain, hint: hint) else {
-            // Focus is inside VS Code's code editor, sidebar, Find widget, or Command Palette:
-            // hide popup and release AXManualAccessibility so editor performance stays unaffected.
-            // (Ignored for a moment right after enabling; see `releaseVSCodeManualAccessibilityIfSafe`.)
-            releaseVSCodeManualAccessibilityIfSafe(pid: pid)
+            // Focus is inside VS Code's code editor, sidebar, Find widget, or Command Palette: no popup.
+            // Accessibility stays on while VS Code is frontmost so returning to the terminal is instant
+            // (Chromium needs ~1.5 s to rebuild its tree after re-enabling); it is released when VS Code
+            // stops being the active app.
             return nil
         }
 
