@@ -7,11 +7,16 @@ import Foundation
 @MainActor
 public final class TerminalFocusMonitor {
     public var onShouldHide: (() -> Void)?
+    /// Fired when VS Code's focused UI element changes (e.g. terminal -> editor/sidebar/palette/tab).
+    public var onVSCodeFocusChanged: ((pid_t) -> Void)?
+    /// Fired when VS Code loses frontmost application focus.
+    public var onVSCodeDeactivated: (() -> Void)?
     public var enabledTerminalBundleIDs: Set<String> = CursorLocator.defaultSupportedTerminals
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var axObserver: AXObserver?
     private var observedPID: pid_t?
+    private var observedBundleID: String?
     private var globalClickMonitor: Any?
     private var frontmostTimer: Timer?
 
@@ -31,6 +36,9 @@ public final class TerminalFocusMonitor {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.onShouldHide?()
+                if bundleID != CursorLocator.vscodeBundleID {
+                    self.onVSCodeDeactivated?()
+                }
                 self.updateAXObserver(pid: pid, bundleID: bundleID)
             }
         }
@@ -39,9 +47,15 @@ public final class TerminalFocusMonitor {
             forName: NSWorkspace.didDeactivateApplicationNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let bundleID = app?.bundleIdentifier
             Task { @MainActor [weak self] in
-                self?.onShouldHide?()
+                guard let self else { return }
+                self.onShouldHide?()
+                if bundleID == CursorLocator.vscodeBundleID {
+                    self.onVSCodeDeactivated?()
+                }
             }
         }
 
@@ -112,11 +126,18 @@ public final class TerminalFocusMonitor {
         tearDownAXObserver()
 
         var observer: AXObserver?
-        let callback: AXObserverCallback = { _, _, _, refcon in
+        let callback: AXObserverCallback = { _, _, notification, refcon in
             guard let refcon else { return }
             let monitor = Unmanaged<TerminalFocusMonitor>.fromOpaque(refcon).takeUnretainedValue()
+            let notifName = notification as String
             Task { @MainActor in
                 monitor.onShouldHide?()
+                if notifName == kAXFocusedUIElementChangedNotification,
+                   monitor.observedBundleID == CursorLocator.vscodeBundleID,
+                   let pid = monitor.observedPID
+                {
+                    monitor.onVSCodeFocusChanged?(pid)
+                }
             }
         }
 
@@ -144,6 +165,7 @@ public final class TerminalFocusMonitor {
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
         self.axObserver = observer
         self.observedPID = pid
+        self.observedBundleID = bundleID
     }
 
     private func tearDownAXObserver() {
@@ -152,5 +174,6 @@ public final class TerminalFocusMonitor {
             axObserver = nil
         }
         observedPID = nil
+        observedBundleID = nil
     }
 }

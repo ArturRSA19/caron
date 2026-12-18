@@ -45,6 +45,35 @@ public struct CursorLocationResult: Sendable {
     public let isExactAX: Bool
 }
 
+public struct VSCodeAXNodeSnapshot: Sendable, Equatable {
+    public let role: String?
+    public let description: String?
+    public let title: String?
+    public let domClasses: [String]
+    public let frame: CGRect?
+
+    public init(
+        role: String? = nil,
+        description: String? = nil,
+        title: String? = nil,
+        domClasses: [String] = [],
+        frame: CGRect? = nil
+    ) {
+        self.role = role
+        self.description = description
+        self.title = title
+        self.domClasses = domClasses
+        self.frame = frame
+    }
+}
+
+public struct VSCodeCaretResolution: Sendable, Equatable {
+    public let caretRect: CGRect
+    /// True when read directly from `.xterm-helper-textarea`'s live `_syncTextArea()` cursor cell box;
+    /// false when computed from `.xterm-screen` container geometry + DSR `(cursorRow, cursorCol)`.
+    public let isDirectTextareaCaret: Bool
+}
+
 public enum TerminalSupportTier: String, Sendable, Equatable {
     case supported
     case experimental
@@ -114,8 +143,11 @@ public final class CursorLocator {
 
     /// Cached once per prompt per session so `wezterm cli` is NEVER invoked on every keystroke.
     private var weztermPromptCache: [String: CachedWezTermEntry] = [:]
-    /// Tracks Electron PIDs where `AXManualAccessibility` has already been enabled (only when VS Code is enabled).
+    /// Tracks Electron PIDs where `AXManualAccessibility` is currently enabled by Caron.
     private var enabledManualAXPIDs: Set<pid_t> = []
+    /// Short-lived cache of the last valid VS Code `.xterm-screen` viewport frame while Electron
+    /// rebuilds its AX tree right after transitioning `AXManualAccessibility` from `false` -> `true`.
+    private var cachedVSCodeContainer: [pid_t: (frame: CGRect, updatedAt: Date)] = [:]
 
     public init(enabledTerminalBundleIDs: Set<String> = CursorLocator.defaultSupportedTerminals) {
         self.enabledTerminalBundleIDs = enabledTerminalBundleIDs
@@ -140,6 +172,31 @@ public final class CursorLocator {
         } else {
             weztermPromptCache.removeAll()
         }
+    }
+
+    /// Disables `AXManualAccessibility` on VS Code when focus leaves the integrated terminal
+    /// (to the editor, sidebar, command palette, or another app), avoiding ongoing Chromium AX tree
+    /// maintenance while editing large files. Never disables accessibility if VoiceOver is active.
+    public func releaseVSCodeManualAccessibilityIfSafe(pid: pid_t? = nil) {
+        guard !enabledManualAXPIDs.isEmpty else { return }
+        guard !NSWorkspace.shared.isVoiceOverEnabled else { return }
+        guard AXIsProcessTrusted() else { return }
+
+        let targets: [pid_t] = pid.map { enabledManualAXPIDs.contains($0) ? [$0] : [] } ?? Array(enabledManualAXPIDs)
+        for targetPID in targets {
+            let appElement = AXUIElementCreateApplication(targetPID)
+            _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanFalse)
+            enabledManualAXPIDs.remove(targetPID)
+        }
+    }
+
+    /// Checks whether VS Code's currently focused AX element is still inside the integrated terminal.
+    public func isVSCodeFocusStillInTerminal(pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let appElement = AXUIElementCreateApplication(pid)
+        guard let focused = copyFocusedElement(from: appElement) else { return false }
+        let chain = collectVSCodeAncestorSnapshots(startingAt: focused, maxDepth: 8)
+        return Self.isVSCodeChainInsideTerminal(chain)
     }
 
     /// Returns whether `bundleID` should skip `AXBoundsForRange` / `AXSelectedTextRange` queries.
@@ -218,18 +275,21 @@ public final class CursorLocator {
         containerFrame frame: CGRect,
         hint: TerminalGeometryHint,
         topInset: CGFloat = 6,
-        leftInset: CGFloat = 8
+        leftInset: CGFloat = 8,
+        maxCellWidth: CGFloat = 40.0,
+        maxCellHeight: CGFloat = 80.0
     ) -> CGRect {
         let cellWidth: CGFloat
         if let cols = hint.columns, cols > 0 {
-            cellWidth = max(6.0, min(16.0, (frame.width - leftInset * 2) / CGFloat(cols)))
+            cellWidth = max(4.0, min(maxCellWidth, (frame.width - leftInset * 2) / CGFloat(cols)))
         } else {
             cellWidth = hint.fontWidth
         }
 
         let cellHeight: CGFloat
         if let lines = hint.lines, lines > 0 {
-            cellHeight = max(12.0, min(32.0, (frame.height - topInset - 8) / CGFloat(lines)))
+            let bottomPadding: CGFloat = topInset == 0 ? 0 : 8
+            cellHeight = max(8.0, min(maxCellHeight, (frame.height - topInset - bottomPadding) / CGFloat(lines)))
         } else {
             cellHeight = hint.fontHeight
         }
@@ -237,8 +297,8 @@ public final class CursorLocator {
         let row = CGFloat(max(1, hint.cursorRow ?? 1) - 1)
         let col = CGFloat(max(1, hint.cursorCol ?? 1) - 1)
 
-        let caretX = min(frame.maxX - 16, frame.minX + leftInset + col * cellWidth)
-        let caretY = min(frame.maxY - cellHeight - 4, frame.minY + topInset + row * cellHeight)
+        let caretX = min(frame.maxX - 8, frame.minX + leftInset + col * cellWidth)
+        let caretY = min(frame.maxY - cellHeight, frame.minY + topInset + row * cellHeight)
         return CGRect(x: caretX, y: caretY, width: max(2, cellWidth), height: cellHeight)
     }
 
@@ -309,6 +369,20 @@ public final class CursorLocator {
         return CGRect(x: caretX, y: caretY, width: max(2, cellWidth), height: cellHeight)
     }
 
+    /// Non-terminal VS Code DOM classes that must NEVER trigger Caron (code editor, find widget,
+    /// command palette / quick open, Monaco input boxes, suggest widgets).
+    private static let vscodeRejectedDOMClasses: Set<String> = [
+        "monaco-editor",
+        "inputarea",
+        "monaco-inputbox",
+        "find-widget",
+        "quick-input",
+        "quick-input-widget",
+        "quick-input-box",
+        "suggest-widget",
+        "search-view",
+    ]
+
     /// Checks AX metadata strings to verify whether a VS Code focused element belongs to the integrated terminal.
     public static func matchesVSCodeTerminalAccessibilityMetadata(
         role: String?,
@@ -316,15 +390,107 @@ public final class CursorLocator {
         title: String?,
         domClasses: [String]
     ) -> Bool {
+        let lowerClasses = domClasses.map { $0.lowercased() }
+        if lowerClasses.contains(where: { vscodeRejectedDOMClasses.contains($0) }) {
+            return false
+        }
+        if lowerClasses.contains(where: { $0.contains("xterm") || $0.contains("terminal") }) {
+            return true
+        }
         let haystacks = [description ?? "", title ?? ""].map { $0.lowercased() }
         if haystacks.contains(where: { $0.contains("terminal") }) {
             return true
         }
-        let lowerClasses = domClasses.map { $0.lowercased() }
-        if lowerClasses.contains(where: { $0.contains("xterm") || $0.contains("terminal") }) {
-            return true
-        }
         return false
+    }
+
+    public static func isVSCodeChainInsideTerminal(_ chain: [VSCodeAXNodeSnapshot]) -> Bool {
+        guard !chain.isEmpty else { return false }
+        // Reject immediately if the focused node or a close ancestor is a code editor, Find bar, or Quick Open.
+        for node in chain.prefix(4) {
+            let lowerClasses = node.domClasses.map { $0.lowercased() }
+            if lowerClasses.contains(where: { vscodeRejectedDOMClasses.contains($0) }) {
+                return false
+            }
+        }
+        return chain.contains {
+            matchesVSCodeTerminalAccessibilityMetadata(
+                role: $0.role,
+                description: $0.description,
+                title: $0.title,
+                domClasses: $0.domClasses
+            )
+        }
+    }
+
+    /// Resolves the VS Code integrated terminal caret rect (in AX coordinates) from the focused
+    /// element's ancestor chain:
+    /// 1. Prefers `.xterm-helper-textarea`'s exact live `_syncTextArea()` cursor cell frame when
+    ///    it has plausible cell bounds inside the terminal viewport (handles splits, zoom, fontSize,
+    ///    scroll, bottom/side/editor-tab, sidebar, and multi-DPI automatically).
+    /// 2. Falls back to `.xterm-screen` (exact 0-inset grid rect) + DSR `(cursorRow, cursorCol)`.
+    public static func resolveVSCodeTerminalCaretRect(
+        ancestorChain chain: [VSCodeAXNodeSnapshot],
+        hint: TerminalGeometryHint
+    ) -> VSCodeCaretResolution? {
+        guard isVSCodeChainInsideTerminal(chain) else { return nil }
+
+        // Select the tightest terminal viewport container (preferring `.xterm-screen` with 0 padding).
+        var screenContainer: (frame: CGRect, topInset: CGFloat, leftInset: CGFloat)? = nil
+        var xtermContainer: (frame: CGRect, topInset: CGFloat, leftInset: CGFloat)? = nil
+        var fallbackContainer: (frame: CGRect, topInset: CGFloat, leftInset: CGFloat)? = nil
+
+        for node in chain {
+            guard let frame = node.frame, frame.width > 80 && frame.height > 30 else { continue }
+            let classes = Set(node.domClasses.map { $0.lowercased() })
+            if classes.contains("xterm-screen") && screenContainer == nil {
+                screenContainer = (frame, 0, 0)
+            } else if classes.contains("xterm") && xtermContainer == nil {
+                xtermContainer = (frame, 0, 0)
+            } else if fallbackContainer == nil,
+                      frame.width > 120 && frame.height > 60,
+                      (classes.contains("terminal-wrapper") || classes.contains("terminal")
+                        || matchesVSCodeTerminalAccessibilityMetadata(
+                            role: node.role, description: node.description, title: node.title, domClasses: node.domClasses
+                        ))
+            {
+                let isWrapper = classes.contains("terminal-wrapper")
+                fallbackContainer = (frame, isWrapper ? 6 : 0, isWrapper ? 10 : 0)
+            }
+        }
+
+        let bestContainer = screenContainer ?? xtermContainer ?? fallbackContainer
+
+        // Primary path: `.xterm-helper-textarea` live cursor cell box positioned by xterm.js `_syncTextArea()`.
+        if let focused = chain.first, let fRect = focused.frame {
+            let fClasses = Set(focused.domClasses.map { $0.lowercased() })
+            let isHelperTextarea = fClasses.contains("xterm-helper-textarea") || focused.role == "AXTextArea"
+            let plausibleCellSize = fRect.width >= 2 && fRect.width <= 64
+                && fRect.height >= 8 && fRect.height <= 96
+            let insideViewport: Bool
+            if let container = bestContainer {
+                // Rejects offscreen initial CSS `left: -9999em` or scrolled-out positions.
+                insideViewport = container.frame.insetBy(dx: -8, dy: -8).contains(fRect.origin)
+            } else {
+                insideViewport = fRect.origin.x > -1000 && fRect.origin.y > -1000
+            }
+
+            if isHelperTextarea && plausibleCellSize && insideViewport {
+                return VSCodeCaretResolution(caretRect: fRect, isDirectTextareaCaret: true)
+            }
+        }
+
+        // Secondary path: tight `.xterm-screen` / `.xterm` container + DSR `(cursorRow, cursorCol)`.
+        guard let container = bestContainer else { return nil }
+        let axRect = computeCellCaretRect(
+            containerFrame: container.frame,
+            hint: hint,
+            topInset: container.topInset,
+            leftInset: container.leftInset,
+            maxCellWidth: 40.0,
+            maxCellHeight: 80.0
+        )
+        return VSCodeCaretResolution(caretRect: axRect, isDirectTextareaCaret: false)
     }
 
     // MARK: - Terminal-Specific Locators
@@ -458,9 +624,9 @@ public final class CursorLocator {
     }
 
     /// VS Code integrated terminal (Experimental, opt-in / disabled by default):
-    /// enables `AXManualAccessibility` on the Electron app once per PID, verifies focus is strictly
-    /// inside the integrated terminal (never the code editor), and positions using the terminal
-    /// viewport container frame + DSR `(cursorRow, cursorCol)`.
+    /// enables `AXManualAccessibility` on demand while typing in the terminal (and releases it when
+    /// focus leaves to the editor), prefers `.xterm-helper-textarea`'s exact `_syncTextArea()` cursor
+    /// cell rect, and falls back cleanly to `.xterm-screen` (0-inset) + safe DSR.
     private func locateVSCodeTerminalCursor(
         pid: pid_t,
         bundleID: String,
@@ -475,55 +641,71 @@ public final class CursorLocator {
         }
 
         guard let focused = copyFocusedElement(from: appElement) else {
+            // Brief grace fallback if Chromium is still spinning up its AX tree right after `false -> true`.
+            if let cached = cachedVSCodeContainer[pid], Date().timeIntervalSince(cached.updatedAt) < 2.0 {
+                let axRect = Self.computeCellCaretRect(
+                    containerFrame: cached.frame,
+                    hint: hint,
+                    topInset: 0,
+                    leftInset: 0,
+                    maxCellWidth: 40.0,
+                    maxCellHeight: 80.0
+                )
+                return CursorLocationResult(
+                    caretRect: convertAXRectToAppKit(axRect),
+                    terminalBundleID: bundleID,
+                    isExactAX: false
+                )
+            }
             return nil
         }
 
-        // Walk up from focused element to confirm terminal focus AND find the terminal container rect.
-        var isInsideTerminal = false
-        var terminalContainerFrame: CGRect?
-        var current: AXUIElement? = focused
+        let chain = collectVSCodeAncestorSnapshots(startingAt: focused, maxDepth: 10)
+        guard let resolved = Self.resolveVSCodeTerminalCaretRect(ancestorChain: chain, hint: hint) else {
+            // Focus is inside VS Code's code editor, sidebar, Find widget, or Command Palette:
+            // hide popup and release AXManualAccessibility so editor performance stays unaffected.
+            releaseVSCodeManualAccessibilityIfSafe(pid: pid)
+            return nil
+        }
+
+        // Refresh short-lived container cache for fast recovery when toggling AX back on.
+        if let screenNode = chain.first(where: {
+            let classes = Set($0.domClasses.map { $0.lowercased() })
+            return (classes.contains("xterm-screen") || classes.contains("xterm"))
+                && ($0.frame?.width ?? 0) > 80 && ($0.frame?.height ?? 0) > 30
+        }), let frame = screenNode.frame {
+            cachedVSCodeContainer[pid] = (frame, Date())
+        }
+
+        return CursorLocationResult(
+            caretRect: convertAXRectToAppKit(resolved.caretRect),
+            terminalBundleID: bundleID,
+            isExactAX: resolved.isDirectTextareaCaret
+        )
+    }
+
+    private func collectVSCodeAncestorSnapshots(
+        startingAt element: AXUIElement,
+        maxDepth: Int
+    ) -> [VSCodeAXNodeSnapshot] {
+        var result: [VSCodeAXNodeSnapshot] = []
+        result.reserveCapacity(maxDepth)
+        var current: AXUIElement? = element
         var depth = 0
-
-        while let el = current, depth < 8 {
-            let role = copyStringAttribute(el, kAXRoleAttribute)
-            let desc = copyStringAttribute(el, kAXDescriptionAttribute)
-            let title = copyStringAttribute(el, kAXTitleAttribute)
-            let domClasses = copyStringArrayAttribute(el, "AXDOMClassList")
-
-            if Self.matchesVSCodeTerminalAccessibilityMetadata(
-                role: role,
-                description: desc,
-                title: title,
-                domClasses: domClasses
-            ) {
-                isInsideTerminal = true
-                if let frame = copyElementFrame(el), frame.width > 120 && frame.height > 60 {
-                    terminalContainerFrame = frame
-                    break
-                }
-            } else if isInsideTerminal,
-                      let frame = copyElementFrame(el),
-                      frame.width > 120 && frame.height > 60
-            {
-                terminalContainerFrame = frame
-                break
-            }
-
+        while let el = current, depth < maxDepth {
+            result.append(
+                VSCodeAXNodeSnapshot(
+                    role: copyStringAttribute(el, kAXRoleAttribute),
+                    description: copyStringAttribute(el, kAXDescriptionAttribute),
+                    title: copyStringAttribute(el, kAXTitleAttribute),
+                    domClasses: copyStringArrayAttribute(el, "AXDOMClassList"),
+                    frame: copyElementFrame(el)
+                )
+            )
             current = copyParentElement(el)
             depth += 1
         }
-
-        // Never pop up over VS Code's code editor, sidebar, or command palette.
-        guard isInsideTerminal, let containerFrame = terminalContainerFrame else {
-            return nil
-        }
-
-        let axRect = Self.computeCellCaretRect(containerFrame: containerFrame, hint: hint, topInset: 6, leftInset: 8)
-        return CursorLocationResult(
-            caretRect: convertAXRectToAppKit(axRect),
-            terminalBundleID: bundleID,
-            isExactAX: false
-        )
+        return result
     }
 
     // MARK: - WezTerm CLI Runner (Strict <= 30ms Timeout)

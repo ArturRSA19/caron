@@ -100,6 +100,17 @@ public final class AppCoordinator {
             self?.hideActiveOverlayAndNotifyShell()
         }
 
+        focusMonitor.onVSCodeFocusChanged = { [weak self] pid in
+            guard let self else { return }
+            if !self.overlayController.cursorLocator.isVSCodeFocusStillInTerminal(pid: pid) {
+                self.overlayController.cursorLocator.releaseVSCodeManualAccessibilityIfSafe(pid: pid)
+            }
+        }
+
+        focusMonitor.onVSCodeDeactivated = { [weak self] in
+            self?.overlayController.cursorLocator.releaseVSCodeManualAccessibilityIfSafe()
+        }
+
         overlayController.onClickSuggestion = { [weak self] suggestion, sessionId in
             self?.acceptSuggestionByClick(suggestion, sessionId: sessionId)
         }

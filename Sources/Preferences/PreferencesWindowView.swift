@@ -877,6 +877,8 @@ private struct TerminalsTabView: View {
     let onPreferencesChanged: () -> Void
 
     @State private var customBundleID: String = ""
+    @State private var vscodeReport: VSCodeConfigReport = VSCodeConfigInspector.inspect()
+    @State private var copiedVSCodeSnippet: Bool = false
 
     private struct KnownTerminal: Identifiable {
         let id: String
@@ -921,9 +923,9 @@ private struct TerminalsTabView: View {
         KnownTerminal(
             id: CursorLocator.vscodeBundleID,
             name: "Visual Studio Code (Integrated Terminal)",
-            note: "Disabled by default — verifies terminal focus + container frame + safe DSR",
+            note: "Disabled by default — reads `.xterm-helper-textarea` live cursor cell + `.xterm-screen` DSR fallback",
             tier: .experimental,
-            warning: "Warning: Enabling VS Code activates Electron's full Accessibility tree (`AXManualAccessibility`), which may make VS Code noticeably slower."
+            warning: "Warning: Enabling VS Code activates Electron's Accessibility tree (`AXManualAccessibility`) while the terminal has focus (Caron disables it automatically when focus returns to the editor), which may still impact VS Code performance."
         ),
     ]
 
@@ -986,6 +988,9 @@ private struct TerminalsTabView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            vscodeReport = VSCodeConfigInspector.inspect()
+        }
     }
 
     @ViewBuilder
@@ -1036,6 +1041,53 @@ private struct TerminalsTabView: View {
                 }
                 .padding(.leading, 34)
             }
+
+            if terminal.id == CursorLocator.vscodeBundleID && installedURL != nil {
+                vscodeConfigNoticeView
+                    .padding(.leading, 34)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var vscodeConfigNoticeView: some View {
+        if vscodeReport.hasDoublePopupConflict || vscodeReport.recommendsAccessibilityOff {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(.blue)
+                        .font(.caption)
+                    VStack(alignment: .leading, spacing: 2) {
+                        if vscodeReport.hasDoublePopupConflict {
+                            Text("VS Code's built-in terminal suggestions (`terminal.integrated.suggest.enabled`) appear to be ON and will overlap with Caron.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if vscodeReport.recommendsAccessibilityOff {
+                            Text("Set `\"editor.accessibilitySupport\": \"off\"` in VS Code to avoid Screen Reader Mode side effects.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    Button(copiedVSCodeSnippet ? "Copied VS Code Settings" : "Copy Recommended VS Code Settings") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(VSCodeConfigReport.recommendedSettingsSnippet, forType: .string)
+                        copiedVSCodeSnippet = true
+                    }
+                    .controlSize(.small)
+                    Button("Re-check") {
+                        vscodeReport = VSCodeConfigInspector.inspect()
+                        copiedVSCodeSnippet = false
+                    }
+                    .controlSize(.small)
+                }
+            }
+        } else {
+            Label("VS Code settings look compatible (`terminal.integrated.suggest.enabled: false`).", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
         }
     }
 

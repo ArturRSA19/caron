@@ -178,4 +178,91 @@ struct PreferencesAndThemesTests {
             domClasses: ["inputarea", "monaco-mouse-cursor-text"]
         ))
     }
+
+    @Test("VS Code CursorLocator resolves live .xterm-helper-textarea caret across splits/zoom, falls back to 0-inset .xterm-screen, and rejects editor/find/palette")
+    @MainActor
+    func vscodeCaretResolutionAndRejection() throws {
+        let screenRect = CGRect(x: 620, y: 520, width: 640, height: 320) // Right split in bottom panel
+        let wrapperRect = CGRect(x: 610, y: 510, width: 660, height: 340)
+
+        // 1. Live `.xterm-helper-textarea` positioned by xterm.js `_syncTextArea()` (e.g. zoomed 18x36 cell)
+        let liveCaret = CGRect(x: 782, y: 664, width: 18, height: 36)
+        let liveChain: [VSCodeAXNodeSnapshot] = [
+            VSCodeAXNodeSnapshot(role: "AXTextArea", description: "Terminal 2, zsh", domClasses: ["xterm-helper-textarea"], frame: liveCaret),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["xterm-helpers"], frame: CGRect(x: 620, y: 520, width: 0, height: 0)),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["xterm-screen"], frame: screenRect),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["terminal", "xterm"], frame: screenRect),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["terminal-wrapper"], frame: wrapperRect),
+        ]
+        let directRes = try #require(CursorLocator.resolveVSCodeTerminalCaretRect(
+            ancestorChain: liveChain,
+            hint: TerminalGeometryHint(columns: 40, lines: 10, cursorRow: 1, cursorCol: 1)
+        ))
+        #expect(directRes.isDirectTextareaCaret == true)
+        #expect(directRes.caretRect == liveCaret)
+
+        // 2. Offscreen textarea (`left: -9999em`) falls back to 0-inset `.xterm-screen` + DSR with high zoom support
+        let offscreenChain: [VSCodeAXNodeSnapshot] = [
+            VSCodeAXNodeSnapshot(role: "AXTextArea", description: "Terminal 1", domClasses: ["xterm-helper-textarea"], frame: CGRect(x: -9999, y: 520, width: 0, height: 0)),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["xterm-screen"], frame: CGRect(x: 100, y: 200, width: 800, height: 480)),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["terminal-wrapper"], frame: CGRect(x: 90, y: 190, width: 820, height: 500)),
+        ]
+        // 40 cols x 10 lines on 800x480 -> cellW=20, cellH=48 (exceeds old 16x32 clamp!)
+        let fallbackRes = try #require(CursorLocator.resolveVSCodeTerminalCaretRect(
+            ancestorChain: offscreenChain,
+            hint: TerminalGeometryHint(columns: 40, lines: 10, cursorRow: 5, cursorCol: 6)
+        ))
+        #expect(fallbackRes.isDirectTextareaCaret == false)
+        #expect(abs(fallbackRes.caretRect.minX - (100 + 5 * 20)) < 0.5)
+        #expect(abs(fallbackRes.caretRect.minY - (200 + 4 * 48)) < 0.5)
+        #expect(abs(fallbackRes.caretRect.height - 48) < 0.5)
+
+        // 3. Rejects Terminal Find bar (`⌘F`), Command Palette (`⌘⇧P`), and Monaco Code Editor even inside terminal/window
+        let findBarChain: [VSCodeAXNodeSnapshot] = [
+            VSCodeAXNodeSnapshot(role: "AXTextField", description: "Find in Terminal", domClasses: ["input", "monaco-inputbox"], frame: CGRect(x: 900, y: 530, width: 200, height: 22)),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["find-widget"], frame: CGRect(x: 880, y: 525, width: 300, height: 32)),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["terminal-wrapper"], frame: wrapperRect),
+        ]
+        #expect(CursorLocator.resolveVSCodeTerminalCaretRect(ancestorChain: findBarChain, hint: TerminalGeometryHint()) == nil)
+
+        let paletteChain: [VSCodeAXNodeSnapshot] = [
+            VSCodeAXNodeSnapshot(role: "AXTextField", description: "Type command", domClasses: ["input"], frame: CGRect(x: 400, y: 80, width: 500, height: 26)),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["quick-input-widget"], frame: CGRect(x: 380, y: 60, width: 540, height: 300)),
+        ]
+        #expect(CursorLocator.resolveVSCodeTerminalCaretRect(ancestorChain: paletteChain, hint: TerminalGeometryHint()) == nil)
+
+        let editorChain: [VSCodeAXNodeSnapshot] = [
+            VSCodeAXNodeSnapshot(role: "AXTextArea", description: "terminal.swift", domClasses: ["inputarea", "monaco-mouse-cursor-text"], frame: CGRect(x: 300, y: 200, width: 10, height: 18)),
+            VSCodeAXNodeSnapshot(role: "AXGroup", domClasses: ["monaco-editor"], frame: CGRect(x: 250, y: 100, width: 900, height: 600)),
+        ]
+        #expect(CursorLocator.resolveVSCodeTerminalCaretRect(ancestorChain: editorChain, hint: TerminalGeometryHint()) == nil)
+    }
+
+    @Test("VSCodeConfigInspector parses JSONC with comments, URLs, and trailing commas and flags double-popup conflict")
+    func vscodeConfigInspectorJSONC() {
+        let defaultLike = """
+        {
+          // User comment with URL https://example.com/a//b
+          "workbench.colorTheme": "Dracula",
+          /* block comment */
+          "editor.accessibilitySupport": "off",
+        }
+        """
+        let r1 = VSCodeConfigInspector.parse(jsonc: defaultLike)
+        #expect(r1.terminalSuggestEnabled == true) // VS Code 1.151 default
+        #expect(r1.hasDoublePopupConflict == true)
+        #expect(r1.recommendsAccessibilityOff == false)
+
+        let compatible = """
+        {
+          "terminal.integrated.suggest.enabled": false,
+          "editor.accessibilitySupport": "off",
+          "terminal.integrated.sendKeybindingsToShell": false,
+        }
+        """
+        let r2 = VSCodeConfigInspector.parse(jsonc: compatible)
+        #expect(r2.terminalSuggestEnabled == false)
+        #expect(r2.hasDoublePopupConflict == false)
+        #expect(r2.recommendsAccessibilityOff == false)
+    }
 }
