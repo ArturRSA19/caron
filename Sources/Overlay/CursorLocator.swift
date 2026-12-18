@@ -147,6 +147,8 @@ public final class CursorLocator {
     private var enabledManualAXPIDs: Set<pid_t> = []
     /// VS Code PIDs where something other than Caron had already enabled `AXManualAccessibility`.
     private var foreignManualAXPIDs: Set<pid_t> = []
+    /// When Caron last turned `AXManualAccessibility` on for each VS Code PID.
+    private var manualAXEnabledAt: [pid_t: Date] = [:]
     /// Short-lived cache of the last valid VS Code `.xterm-screen` viewport frame while Electron
     /// rebuilds its AX tree right after transitioning `AXManualAccessibility` from `false` -> `true`.
     private var cachedVSCodeContainer: [pid_t: (frame: CGRect, updatedAt: Date)] = [:]
@@ -184,6 +186,11 @@ public final class CursorLocator {
         guard !NSWorkspace.shared.isVoiceOverEnabled else { return }
         guard AXIsProcessTrusted() else { return }
 
+        // Focus events fire while Chromium rebuilds the tree right after enabling; ignore them briefly.
+        // Leaving VS Code entirely (pid == nil) always releases.
+        if let pid, let enabledAt = manualAXEnabledAt[pid], Date().timeIntervalSince(enabledAt) < 1.5 {
+            return
+        }
         let targets: [pid_t] = pid.map { enabledManualAXPIDs.contains($0) ? [$0] : [] } ?? Array(enabledManualAXPIDs)
         for targetPID in targets {
             let appElement = AXUIElementCreateApplication(targetPID)
@@ -647,6 +654,7 @@ public final class CursorLocator {
             } else {
                 _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
                 enabledManualAXPIDs.insert(pid)
+                manualAXEnabledAt[pid] = Date()
             }
         }
 
@@ -674,6 +682,7 @@ public final class CursorLocator {
         guard let resolved = Self.resolveVSCodeTerminalCaretRect(ancestorChain: chain, hint: hint) else {
             // Focus is inside VS Code's code editor, sidebar, Find widget, or Command Palette:
             // hide popup and release AXManualAccessibility so editor performance stays unaffected.
+            // (Ignored for a moment right after enabling; see `releaseVSCodeManualAccessibilityIfSafe`.)
             releaseVSCodeManualAccessibilityIfSafe(pid: pid)
             return nil
         }

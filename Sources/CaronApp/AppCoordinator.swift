@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import IPC
 import Overlay
@@ -257,27 +258,86 @@ public final class AppCoordinator {
                     CompletionEngine.enterShouldComplete(word: typedWord, with: $0)
                 } ?? false
 
-                let visible = self.overlayController.show(
+                self.sessions[sessionId] = liveCtx
+                let visible = self.presentMenu(
                     suggestions: result.suggestions,
                     sessionId: sessionId,
-                    geometryHint: hint,
+                    seq: seq,
+                    hint: hint,
                     preselect: preselect
                 )
 
-                let stateChanged = (liveCtx.isMenuOpen != visible) || visible
-                liveCtx.isMenuOpen = visible
-                self.sessions[sessionId] = liveCtx
-
-                if stateChanged && !liveCtx.isEphemeral {
-                    self.ipcServer.send(
-                        .menuState(MenuStateMessage(seq: seq, open: visible, itemCount: visible ? result.suggestions.count : 0)),
-                        to: liveCtx.connectionID
+                // VS Code rebuilds its accessibility tree for a moment after Caron turns it back on
+                // (e.g. returning from the editor), so the first lookup can miss the cursor. Retry briefly.
+                if !visible, !result.suggestions.isEmpty,
+                   NSWorkspace.shared.frontmostApplication?.bundleIdentifier == CursorLocator.vscodeBundleID
+                {
+                    self.retryPresentMenu(
+                        suggestions: result.suggestions,
+                        sessionId: sessionId,
+                        seq: seq,
+                        hint: hint,
+                        preselect: preselect
                     )
                 }
             }
         }
 
         sessions[update.sessionId] = ctx
+    }
+
+    /// Shows the menu and tells the shell whether it is open. Returns whether it became visible.
+    @discardableResult
+    private func presentMenu(
+        suggestions: [Suggestion],
+        sessionId: String,
+        seq: Int,
+        hint: TerminalGeometryHint,
+        preselect: Bool
+    ) -> Bool {
+        guard var liveCtx = sessions[sessionId], liveCtx.latestSeq == seq else { return false }
+        let visible = overlayController.show(
+            suggestions: suggestions,
+            sessionId: sessionId,
+            geometryHint: hint,
+            preselect: preselect
+        )
+
+        let stateChanged = (liveCtx.isMenuOpen != visible) || visible
+        liveCtx.isMenuOpen = visible
+        sessions[sessionId] = liveCtx
+
+        if stateChanged && !liveCtx.isEphemeral {
+            ipcServer.send(
+                .menuState(MenuStateMessage(seq: seq, open: visible, itemCount: visible ? suggestions.count : 0)),
+                to: liveCtx.connectionID
+            )
+        }
+        return visible
+    }
+
+    private func retryPresentMenu(
+        suggestions: [Suggestion],
+        sessionId: String,
+        seq: Int,
+        hint: TerminalGeometryHint,
+        preselect: Bool
+    ) {
+        Task { @MainActor [weak self] in
+            for delayMs in [60, 120, 200, 320] {
+                try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                guard let self, let ctx = self.sessions[sessionId], ctx.latestSeq == seq else { return }
+                if self.presentMenu(
+                    suggestions: suggestions,
+                    sessionId: sessionId,
+                    seq: seq,
+                    hint: hint,
+                    preselect: preselect
+                ) {
+                    return
+                }
+            }
+        }
     }
 
     private func handleKeyAction(_ msg: KeyActionMessage, from connID: IPCConnectionID) {
