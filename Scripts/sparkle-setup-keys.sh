@@ -56,6 +56,10 @@ validate_ed25519_pubkey() {
 
 EXISTING_REPO_KEY="$(read_trimmed_key "$PUBKEY_FILE")"
 EXISTING_KEYCHAIN_KEY="$("$GENERATE_KEYS_BIN" --account "$ACCOUNT" -p 2>/dev/null | tr -d '[:space:]' || true)"
+# `generate_keys -p` prints an error message on stdout when no key exists yet; keep only a real key.
+if ! validate_ed25519_pubkey "$EXISTING_KEYCHAIN_KEY"; then
+  EXISTING_KEYCHAIN_KEY=""
+fi
 
 if [[ -n "$EXISTING_REPO_KEY" ]]; then
   echo "WARNING: A Sparkle public key already exists in $PUBKEY_FILE:"
