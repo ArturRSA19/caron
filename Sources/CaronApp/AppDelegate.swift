@@ -34,6 +34,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if let exeDir = Bundle.main.executableURL?.deletingLastPathComponent() {
             ShellIntegrationManager.linkHelperCLI(executableDirectory: exeDir)
         }
+        syncManagedShellScriptsOnLaunch()
 
         do {
             try coordinator.start()
@@ -70,6 +71,46 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         coordinator?.stop()
+    }
+
+    private func syncManagedShellScriptsOnLaunch() {
+        let outcomes = (try? ShellIntegrationManager.syncInstalledScripts()) ?? []
+        let modified: [(shell: ShellKind, url: URL, installedVer: String?, bundledVer: String?)] = outcomes.compactMap {
+            if case .userModified(let shell, let url, let iv, let bv) = $0 {
+                return (shell, url, iv, bv)
+            }
+            return nil
+        }
+        guard !modified.isEmpty else { return }
+
+        let home = ShellIntegrationManager.resolveHomeDirectory().path
+        let fileList = modified.map { item -> String in
+            let prettyPath = item.url.path.hasPrefix(home)
+                ? "~" + item.url.path.dropFirst(home.count)
+                : item.url.path
+            return "• \(prettyPath) (bundled: \(item.bundledVer ?? AppCoordinator.appVersion))"
+        }.joined(separator: "\n")
+
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Manual Edits Detected in Caron Shell Script"
+        alert.informativeText = """
+        Caron has a newer shell integration script available, but local changes were detected in:
+
+        \(fileList)
+
+        Caron did not overwrite your changes. You can keep your edited file or back it up and update to the bundled version.
+        """
+        alert.addButton(withTitle: "Keep My Edited Script")
+        alert.addButton(withTitle: "Back Up & Update")
+
+        if alert.runModal() == .alertSecondButtonReturn {
+            _ = try? ShellIntegrationManager.syncInstalledScripts(
+                shells: modified.map(\.shell),
+                forceOverwriteModified: true
+            )
+        }
     }
 
     // MARK: - Menu Bar UI

@@ -672,4 +672,90 @@ struct IPCIntegrationTests {
         #expect(!ShellIntegrationManager.linkHelperCLI(executableDirectory: appA, homeURL: home))
         #expect(try String(contentsOf: link, encoding: .utf8) == "user file")
     }
+
+    @Test("Managed shell script sync: skips equal version, auto-updates newer version without touching .zshrc, and refuses overwriting user-edited files")
+    func managedShellScriptAutoUpdate() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("caron-sync-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
+        let bundleV1 = root.appendingPathComponent("bundle-v1", isDirectory: true)
+        let bundleV2 = root.appendingPathComponent("bundle-v2", isDirectory: true)
+        for dir in [fakeHome, bundleV1, bundleV2] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let v1Zsh = bundleV1.appendingPathComponent("init.zsh")
+        let v2Zsh = bundleV2.appendingPathComponent("init.zsh")
+        try "# Caron Zsh\n# caron-script-version: 0.4.9\necho v1\n".write(to: v1Zsh, atomically: true, encoding: .utf8)
+        try "# Caron Zsh\n# caron-script-version: 0.5.0\necho v2\n".write(to: v2Zsh, atomically: true, encoding: .utf8)
+
+        let zshrc = fakeHome.appendingPathComponent(".zshrc")
+        try "export MY_USER_SETTING=42\n".write(to: zshrc, atomically: true, encoding: .utf8)
+
+        // Install v1 via ShellIntegrationManager.install -> writes init.zsh, .zshrc block, and managed-scripts.json
+        let plan = ShellIntegrationManager.makeInstallPlan(for: .zsh, homeURL: fakeHome)
+        _ = try ShellIntegrationManager.install(plan: plan, sourceScriptURL: v1Zsh)
+
+        let installedZsh = ShellIntegrationManager.defaultInstalledScriptURL(for: .zsh, homeURL: fakeHome)
+        let zshrcAfterInstall = try String(contentsOf: zshrc, encoding: .utf8)
+        let pastDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try fm.setAttributes([.modificationDate: pastDate], ofItemAtPath: installedZsh.path)
+        try fm.setAttributes([.modificationDate: pastDate], ofItemAtPath: zshrc.path)
+
+        // 1. Same version / identical bytes -> .upToDate, neither init.zsh nor .zshrc is touched!
+        let sameOutcomes = try ShellIntegrationManager.syncInstalledScripts(
+            shells: [.zsh],
+            homeURL: fakeHome,
+            bundledSources: [.zsh: v1Zsh]
+        )
+        #expect(sameOutcomes == [.upToDate(shell: .zsh, version: "0.4.9")])
+        let mtimeAfterSame = (try fm.attributesOfItem(atPath: installedZsh.path)[.modificationDate] as? Date)
+        #expect(mtimeAfterSame == pastDate, "Equal version must not rewrite init.zsh or trigger spurious reload")
+
+        // 2. Newer bundled version on unmodified installed script -> updates ONLY init.zsh, NEVER touches .zshrc!
+        let updateOutcomes = try ShellIntegrationManager.syncInstalledScripts(
+            shells: [.zsh],
+            homeURL: fakeHome,
+            bundledSources: [.zsh: v2Zsh]
+        )
+        #expect(updateOutcomes == [.updated(shell: .zsh, fromVersion: "0.4.9", toVersion: "0.5.0", backupURL: nil)])
+        #expect(try String(contentsOf: installedZsh, encoding: .utf8).contains("echo v2"))
+        #expect(try String(contentsOf: zshrc, encoding: .utf8) == zshrcAfterInstall)
+        let zshrcMtimeAfterUpdate = (try fm.attributesOfItem(atPath: zshrc.path)[.modificationDate] as? Date)
+        #expect(zshrcMtimeAfterUpdate == pastDate, "Auto-updating init.zsh must NEVER modify .zshrc")
+
+        // 3. User manually edits init.zsh -> sync detects hash mismatch and refuses to overwrite!
+        let v3Zsh = bundleV2.appendingPathComponent("init-v3.zsh")
+        try "# Caron Zsh\n# caron-script-version: 0.5.1\necho v3\n".write(to: v3Zsh, atomically: true, encoding: .utf8)
+        try "# Caron Zsh\n# caron-script-version: 0.5.0\n# my custom tweak\necho v2\n".write(to: installedZsh, atomically: true, encoding: .utf8)
+
+        let modifiedOutcomes = try ShellIntegrationManager.syncInstalledScripts(
+            shells: [.zsh],
+            homeURL: fakeHome,
+            bundledSources: [.zsh: v3Zsh]
+        )
+        #expect(modifiedOutcomes == [.userModified(shell: .zsh, installedURL: installedZsh, installedVersion: "0.5.0", bundledVersion: "0.5.1")])
+        #expect(try String(contentsOf: installedZsh, encoding: .utf8).contains("# my custom tweak"),
+                "User-modified init.zsh must never be silently overwritten")
+
+        // 4. After explicit confirmation (`forceOverwriteModified: true`), backs up edited file and updates!
+        let forcedOutcomes = try ShellIntegrationManager.syncInstalledScripts(
+            shells: [.zsh],
+            homeURL: fakeHome,
+            bundledSources: [.zsh: v3Zsh],
+            forceOverwriteModified: true
+        )
+        if case .updated(let shell, let fromVer, let toVer, let backupURL) = forcedOutcomes.first {
+            #expect(shell == .zsh)
+            #expect(fromVer == "0.5.0")
+            #expect(toVer == "0.5.1")
+            let bk = try #require(backupURL)
+            #expect(try String(contentsOf: bk, encoding: .utf8).contains("# my custom tweak"))
+            #expect(try String(contentsOf: installedZsh, encoding: .utf8).contains("echo v3"))
+        } else {
+            Issue.record("Expected forced update with backup, got \(forcedOutcomes)")
+        }
+    }
 }

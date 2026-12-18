@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import IPC
 import Parser
@@ -112,6 +113,23 @@ public struct DetectedShellInfo: Sendable, Equatable {
     public let note: String?
 }
 
+public struct ManagedScriptRecord: Codable, Sendable, Equatable {
+    public let version: String?
+    public let sha256: String
+
+    public init(version: String?, sha256: String) {
+        self.version = version
+        self.sha256 = sha256
+    }
+}
+
+public enum ShellScriptSyncOutcome: Sendable, Equatable {
+    case notInstalled(ShellKind)
+    case upToDate(shell: ShellKind, version: String?)
+    case updated(shell: ShellKind, fromVersion: String?, toVersion: String?, backupURL: URL?)
+    case userModified(shell: ShellKind, installedURL: URL, installedVersion: String?, bundledVersion: String?)
+}
+
 public enum ShellIntegrationError: Error, LocalizedError, Sendable {
     case bundledScriptNotFound(ShellKind)
     case cancelledByUser
@@ -130,6 +148,30 @@ public enum ShellIntegrationError: Error, LocalizedError, Sendable {
 public enum ShellIntegrationManager {
     public static let beginMarker = "# >>> caron initialize >>>"
     public static let endMarker = "# <<< caron initialize <<<"
+    public static let scriptVersionHeaderPrefix = "# caron-script-version:"
+
+    /// SHA-256 digests of unmodified pre-0.5.0 Caron init scripts so upgrading from 0.1.0–0.4.0
+    /// (before `managed-scripts.json` existed) updates cleanly without clobbering manual edits.
+    public static let knownLegacyScriptHashes: Set<String> = [
+        // init.zsh (0.1.0 – 0.4.0)
+        "cb6796c07598c1d49ac63e5143b41eadff256571ca22e1ccf89d4501f933cf2a",
+        "a410744158100b000e3bffc62819ed14f2bcc2a23ffbb68fb334bfb21c11e6ad",
+        "aef84d5b6bc057026702a338508317d40380c3328c02f58c664cfd953d2c9a11",
+        "a0a82c10440f4560909317c7c860c9e830ea69335fe8b8ef3a615bcf969f8779",
+        "766d64dea06bd36e5acd0df0b0a6ecc26612e566bc348ba7423a71a581090b3c",
+        "b8b2e842852046034c3bd939cc859717d76f51a76d806cfd64cf852d1cd15d6e",
+        "2b05b70304b26d264347139c2f8fc7962d4f2d7b2df007dfb8b5d0c3308796fd",
+        "089b2c85ca702a784b72578024be1e9be1edff2048479161f8b30c96639b576b",
+        // init.bash (0.3.0 – 0.4.0)
+        "2c5b1ff25b6fb0da868e3037d6911d70c58527ee80d2bf590ccfd8800cadc13c",
+        "b44cd678bf08d1f0cc49ce108636413e84f55696a6ad17354fc9988841c864ec",
+        "5c7dba721a16ff8f10e468943a83049ad57d93a9cfe2f62214f2ce04b6bff160",
+        "4101f481a5f61e302c4455905417c25ff09edb26b8980ce68c4e0b9abc93b053",
+        // init.fish (0.3.0 – 0.4.0)
+        "c11d5bdca897c5ec00ab31c8728ddef800c2d35b78bb5ad62891741eab2d3760",
+        "cf47f9a2a9bd382e524edbf622f5c2daf2aa7b4265a151e0f34b05f3f08b6652",
+        "2aebed95edebb9195e2054e85b622fc29095b331ecb25edfe3a3ee5922ce0b29",
+    ]
 
     // MARK: - Resource & Path Resolution
 
@@ -430,6 +472,11 @@ public enum ShellIntegrationManager {
 
         let scriptData = try Data(contentsOf: resolvedSource)
         try scriptData.write(to: plan.installedScriptURL, options: .atomic)
+        recordManagedScript(
+            shell: plan.shell,
+            data: scriptData,
+            inDirectory: scriptDir
+        )
 
         let configDir = plan.configFileURL.deletingLastPathComponent()
         if !fm.fileExists(atPath: configDir.path) {
@@ -513,6 +560,7 @@ public enum ShellIntegrationManager {
             try fm.removeItem(at: targetScript)
             removedScript = true
             let dir = targetScript.deletingLastPathComponent()
+            removeManagedScriptRecord(shell: shell, inDirectory: dir)
             if let remaining = try? fm.contentsOfDirectory(atPath: dir.path), remaining.isEmpty {
                 try? fm.removeItem(at: dir)
             }
@@ -524,6 +572,163 @@ public enum ShellIntegrationManager {
             removedBlockFromConfig: removedBlock,
             removedScriptFile: removedScript
         )
+    }
+
+    // MARK: - Managed Script Version & Safe Auto-Update (Phase 5 Part C)
+
+    public static func sha256Hex(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func scriptVersion(in data: Data) -> String? {
+        guard let text = String(data: data.prefix(2048), encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n", maxSplits: 12, omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix(scriptVersionHeaderPrefix) {
+                let value = trimmed
+                    .dropFirst(scriptVersionHeaderPrefix.count)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return value.isEmpty ? nil : value
+            }
+        }
+        return nil
+    }
+
+    public static func scriptVersion(at url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return scriptVersion(in: data)
+    }
+
+    public static func managedScriptsManifestURL(inDirectory dir: URL) -> URL {
+        dir.appendingPathComponent("managed-scripts.json")
+    }
+
+    public static func loadManagedScriptsManifest(inDirectory dir: URL) -> [String: ManagedScriptRecord] {
+        let url = managedScriptsManifestURL(inDirectory: dir)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: ManagedScriptRecord].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func saveManagedScriptsManifest(_ manifest: [String: ManagedScriptRecord], inDirectory dir: URL) {
+        let url = managedScriptsManifestURL(inDirectory: dir)
+        let fm = FileManager.default
+        if manifest.isEmpty {
+            try? fm.removeItem(at: url)
+            return
+        }
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let encoded = try? encoder.encode(manifest) {
+            try? encoded.write(to: url, options: .atomic)
+        }
+    }
+
+    private static func recordManagedScript(shell: ShellKind, data: Data, inDirectory dir: URL) {
+        var manifest = loadManagedScriptsManifest(inDirectory: dir)
+        manifest[shell.rawValue] = ManagedScriptRecord(
+            version: scriptVersion(in: data),
+            sha256: sha256Hex(of: data)
+        )
+        saveManagedScriptsManifest(manifest, inDirectory: dir)
+    }
+
+    private static func removeManagedScriptRecord(shell: ShellKind, inDirectory dir: URL) {
+        var manifest = loadManagedScriptsManifest(inDirectory: dir)
+        guard manifest.removeValue(forKey: shell.rawValue) != nil else { return }
+        saveManagedScriptsManifest(manifest, inDirectory: dir)
+    }
+
+    /// Compares installed `~/.config/caron/init.{zsh,bash,fish}` scripts against the app's bundled
+    /// versions. Updates ONLY Caron-managed `init.*` files (never touching `.zshrc`/`.bashrc`/
+    /// `config.fish`), and NEVER overwrites a script whose hash indicates manual user edits unless
+    /// `forceOverwriteModified` is explicitly set after asking the user.
+    @discardableResult
+    public static func syncInstalledScripts(
+        shells: [ShellKind] = ShellKind.allCases,
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser,
+        bundledSources: [ShellKind: URL]? = nil,
+        forceOverwriteModified: Bool = false
+    ) throws -> [ShellScriptSyncOutcome] {
+        let fm = FileManager.default
+        let configDir = defaultConfigDirectory(homeURL: homeURL)
+        var manifest = loadManagedScriptsManifest(inDirectory: configDir)
+        var manifestDirty = false
+        var outcomes: [ShellScriptSyncOutcome] = []
+
+        for shell in shells {
+            let installedURL = defaultInstalledScriptURL(for: shell, homeURL: homeURL)
+            guard fm.fileExists(atPath: installedURL.path) else {
+                outcomes.append(.notInstalled(shell))
+                continue
+            }
+
+            let sourceURL = bundledSources?[shell] ?? bundledInitURL(for: shell)
+            guard let sourceURL, fm.fileExists(atPath: sourceURL.path) else {
+                throw ShellIntegrationError.bundledScriptNotFound(shell)
+            }
+
+            let bundledData = try Data(contentsOf: sourceURL)
+            let bundledHash = sha256Hex(of: bundledData)
+            let bundledVersion = scriptVersion(in: bundledData)
+
+            let installedData = try Data(contentsOf: installedURL)
+            let installedHash = sha256Hex(of: installedData)
+            let installedVersion = scriptVersion(in: installedData)
+
+            if installedHash == bundledHash {
+                if manifest[shell.rawValue]?.sha256 != bundledHash {
+                    manifest[shell.rawValue] = ManagedScriptRecord(version: bundledVersion, sha256: bundledHash)
+                    manifestDirty = true
+                }
+                outcomes.append(.upToDate(shell: shell, version: bundledVersion))
+                continue
+            }
+
+            let recordedHash = manifest[shell.rawValue]?.sha256
+            let isUnmodifiedByUser: Bool
+            if let recordedHash {
+                isUnmodifiedByUser = (installedHash == recordedHash)
+            } else {
+                isUnmodifiedByUser = knownLegacyScriptHashes.contains(installedHash)
+            }
+
+            if !isUnmodifiedByUser && !forceOverwriteModified {
+                outcomes.append(.userModified(
+                    shell: shell,
+                    installedURL: installedURL,
+                    installedVersion: installedVersion,
+                    bundledVersion: bundledVersion
+                ))
+                continue
+            }
+
+            var backupURL: URL? = nil
+            if !isUnmodifiedByUser && forceOverwriteModified {
+                backupURL = try createBackup(of: installedURL)
+            }
+
+            try bundledData.write(to: installedURL, options: .atomic)
+            manifest[shell.rawValue] = ManagedScriptRecord(version: bundledVersion, sha256: bundledHash)
+            manifestDirty = true
+
+            outcomes.append(.updated(
+                shell: shell,
+                fromVersion: installedVersion,
+                toVersion: bundledVersion,
+                backupURL: backupURL
+            ))
+        }
+
+        if manifestDirty {
+            saveManagedScriptsManifest(manifest, inDirectory: configDir)
+        }
+
+        return outcomes
     }
 
     // MARK: - Backward-Compatible Zsh Wrappers

@@ -1,4 +1,5 @@
-# Caron shell integration for Bash (Phase 3)
+# Caron shell integration for Bash
+# caron-script-version: 0.5.0
 # MIT License — https://github.com/ArturRSA19/caron
 # Local-only, non-blocking Readline integration over Unix domain socket via `caron bridge`.
 
@@ -55,6 +56,8 @@ _caron_resolve_cli || {
   unset CARON_BASH_LOADED
   return 0
 }
+export CARON_SHELL_LOADED="bash"
+export CARON_SCRIPT_VERSION="0.5.0"
 
 # Path of this file (for auto-reload) and its mtime at load time.
 _CARON_SELF="${BASH_SOURCE[0]:-}"
