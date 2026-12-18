@@ -10,7 +10,7 @@ set -euo pipefail
 # and shell config blocks).
 #
 # Usage:
-#   ./install.sh [--version v0.4.0] [--shell zsh|bash|fish] [--yes]
+#   ./install.sh [--version v1.0.0] [--shell zsh|bash|fish] [--yes]
 #   ./install.sh --uninstall [--yes]
 #   curl -fsSL https://raw.githubusercontent.com/ArturRSA19/caron/main/install.sh | bash
 
@@ -30,7 +30,7 @@ Usage:
   install.sh [options]
 
 Options:
-  --version <ver>        Install a specific release tag (e.g. v0.4.0 or 0.4.0). Default: latest GitHub release.
+  --version <ver>        Install a specific release tag (e.g. v1.0.0 or 1.0.0). Default: latest GitHub release.
   --shell <shell>        Shell hook to configure (zsh, bash, or fish). Default: detected from $SHELL.
   --uninstall            Completely remove Caron.app, shell hooks (with backups), ~/.config/caron, and preferences.
   --yes, -y              Skip confirmation prompts.
@@ -38,7 +38,7 @@ Options:
 
 Examples:
   curl -fsSL https://raw.githubusercontent.com/ArturRSA19/caron/main/install.sh | bash
-  ./install.sh --version v0.4.0 --shell zsh
+  ./install.sh --version v1.0.0 --shell zsh
   ./install.sh --uninstall
 EOF
 }
@@ -240,7 +240,7 @@ else
     TAG="$(printf '%s\n' "$API_JSON" | sed -nE 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
     if [[ -z "$TAG" ]]; then
       echo "ERROR: Could not determine latest release tag from GitHub." >&2
-      echo "Pass --version v0.4.0 explicitly or check https://github.com/${REPO}/releases." >&2
+      echo "Pass --version v1.0.0 explicitly or check https://github.com/${REPO}/releases." >&2
       exit 1
     fi
   fi

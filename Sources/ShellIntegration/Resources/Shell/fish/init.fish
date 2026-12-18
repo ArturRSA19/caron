@@ -1,5 +1,5 @@
 # Caron shell integration for Fish (supports Fish 3.6+ and Fish 4.x)
-# caron-script-version: 0.5.0
+# caron-script-version: 1.0.0
 # MIT License — https://github.com/ArturRSA19/caron
 # Local-only, non-blocking integration over Unix domain socket via `caron ipc`.
 
@@ -28,7 +28,7 @@ if set -q CARON_FISH_LOADED
 end
 set -g CARON_FISH_LOADED 1
 set -gx CARON_SHELL_LOADED fish
-set -gx CARON_SCRIPT_VERSION 0.5.0
+set -gx CARON_SCRIPT_VERSION 1.0.0
 
 # Detect Fish 4.x named-key bind syntax vs Fish 3.6–3.x legacy escape/-k syntax.
 # CARON_FORCE_FISH_V3=1 lets unit tests validate the Fish 3.6 binding branch deterministically.

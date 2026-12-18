@@ -1,5 +1,5 @@
 # Caron shell integration for Zsh
-# caron-script-version: 0.5.0
+# caron-script-version: 1.0.0
 # MIT License — https://github.com/ArturRSA19/caron
 # Local-only, non-blocking ZLE integration over Unix domain socket.
 
@@ -8,7 +8,7 @@
 [[ -n "${CARON_ZSH_LOADED:-}" ]] && return 0
 typeset -g CARON_ZSH_LOADED=1
 typeset -gx CARON_SHELL_LOADED="zsh"
-typeset -gx CARON_SCRIPT_VERSION="0.5.0"
+typeset -gx CARON_SCRIPT_VERSION="1.0.0"
 
 # Load native Zsh modules (zero external forks per keystroke).
 zmodload -F zsh/net/socket b:zsocket 2>/dev/null || return 0
