@@ -33,6 +33,7 @@ public struct PreferencesWindowView: View {
     @Bindable var themeManager: ThemeManager
     let availableCommands: [SpecCommandEntry]
     let updateInfo: UpdateAvailabilityInfo
+    let launchAtLogin: LaunchAtLoginManager
     let onPreferencesChanged: () -> Void
     let onClearCache: () -> Void
     let onResetFrecency: () -> Void
@@ -46,6 +47,7 @@ public struct PreferencesWindowView: View {
         themeManager: ThemeManager,
         availableCommands: [SpecCommandEntry],
         updateInfo: UpdateAvailabilityInfo = .unconfigured,
+        launchAtLogin: LaunchAtLoginManager = LaunchAtLoginManager(),
         onPreferencesChanged: @escaping () -> Void,
         onClearCache: @escaping () -> Void,
         onResetFrecency: @escaping () -> Void,
@@ -56,6 +58,7 @@ public struct PreferencesWindowView: View {
         self.themeManager = themeManager
         self.availableCommands = availableCommands
         self.updateInfo = updateInfo
+        self.launchAtLogin = launchAtLogin
         self.onPreferencesChanged = onPreferencesChanged
         self.onClearCache = onClearCache
         self.onResetFrecency = onResetFrecency
@@ -69,6 +72,7 @@ public struct PreferencesWindowView: View {
                 preferencesStore: preferencesStore,
                 specCount: availableCommands.count,
                 updateInfo: updateInfo,
+                launchAtLogin: launchAtLogin,
                 onPreferencesChanged: onPreferencesChanged,
                 onClearCache: onClearCache,
                 onResetFrecency: onResetFrecency,
@@ -119,6 +123,7 @@ private struct GeneralTabView: View {
     @Bindable var preferencesStore: PreferencesStore
     let specCount: Int
     let updateInfo: UpdateAvailabilityInfo
+    @Bindable var launchAtLogin: LaunchAtLoginManager
     let onPreferencesChanged: () -> Void
     let onClearCache: () -> Void
     let onResetFrecency: () -> Void
@@ -132,6 +137,14 @@ private struct GeneralTabView: View {
     @State private var feedbackText: String?
 
     private let timer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+    private let appDidBecomeActive = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+
+    private var launchAtLoginBinding: Binding<Bool> {
+        Binding(
+            get: { launchAtLogin.isToggleOn },
+            set: { launchAtLogin.setEnabled($0) }
+        )
+    }
 
     var body: some View {
         Form {
@@ -140,6 +153,33 @@ private struct GeneralTabView: View {
                     .onChange(of: preferencesStore.preferences.isEnabled) { _, _ in
                         onPreferencesChanged()
                     }
+
+                Toggle("Open Caron at login", isOn: launchAtLoginBinding)
+                    .disabled(!launchAtLogin.isAvailableInCurrentBundle)
+
+                if launchAtLogin.requiresApproval {
+                    HStack(alignment: .center, spacing: 10) {
+                        Label(
+                            "Approval required in System Settings → General → Login Items.",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        Spacer()
+                        Button("Open Login Items…") {
+                            launchAtLogin.openSystemSettingsLoginItems()
+                        }
+                        .controlSize(.small)
+                    }
+                } else if !launchAtLogin.isAvailableInCurrentBundle {
+                    Text("Available when running Caron from Caron.app (e.g. in /Applications).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if let errorMsg = launchAtLogin.lastErrorMessage {
+                    Text(errorMsg)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
 
                 LabeledContent("Loaded Completion Specs") {
                     Text("\(specCount) commands (withfig/autocomplete, local JavaScriptCore)")
@@ -241,11 +281,19 @@ private struct GeneralTabView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            launchAtLogin.refresh()
+        }
+        .onReceive(appDidBecomeActive) { _ in
+            launchAtLogin.refresh()
+            isTrusted = CursorLocator.isAccessibilityTrusted()
+        }
         .onReceive(timer) { _ in
             isTrusted = CursorLocator.isAccessibilityTrusted()
             isZshInstalled = ShellIntegrationManager.isInstalled(shell: .zsh)
             isBashInstalled = ShellIntegrationManager.isInstalled(shell: .bash)
             isFishInstalled = ShellIntegrationManager.isInstalled(shell: .fish)
+            launchAtLogin.refresh()
         }
     }
 

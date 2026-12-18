@@ -298,4 +298,72 @@ struct PreferencesAndThemesTests {
         let reloaded = PreferencesStore(fileURL: fileURL)
         #expect(reloaded.preferences.automaticallyChecksForUpdates == true)
     }
+
+    @Test("LaunchAtLoginManager stays off by default, handles requiresApproval, and reflects external System Settings changes")
+    @MainActor
+    func launchAtLoginStateTransitions() {
+        final class MockLoginService: LaunchAtLoginServiceProtocol, @unchecked Sendable {
+            var isRunningFromAppBundle: Bool = true
+            var status: LaunchAtLoginStatus = .notRegistered
+            var registerError: Error?
+            var registerNextStatus: LaunchAtLoginStatus = .enabled
+            var openedSettingsCount = 0
+
+            func currentStatus() -> LaunchAtLoginStatus { status }
+            func register() throws {
+                status = registerNextStatus
+                if let registerError { throw registerError }
+            }
+            func unregister() throws {
+                status = .notRegistered
+            }
+            @MainActor func openSystemSettingsLoginItems() {
+                openedSettingsCount += 1
+            }
+        }
+
+        let mock = MockLoginService()
+        let manager = LaunchAtLoginManager(service: mock)
+
+        // Default is OFF (not registered)
+        #expect(manager.status == .notRegistered)
+        #expect(!manager.isEnabled)
+        #expect(!manager.isToggleOn)
+
+        // User opts in -> enabled
+        manager.setEnabled(true)
+        #expect(manager.status == .enabled)
+        #expect(manager.isEnabled)
+        #expect(manager.lastErrorMessage == nil)
+
+        // User disables externally in System Settings -> refresh reflects real system state
+        mock.status = .notRegistered
+        manager.refresh()
+        #expect(manager.status == .notRegistered)
+        #expect(!manager.isEnabled)
+
+        // macOS places item into requiresApproval (even when throwing an error during register)
+        mock.registerNextStatus = .requiresApproval
+        mock.registerError = NSError(domain: "SMAppService", code: 1, userInfo: [NSLocalizedDescriptionKey: "Operation not permitted"])
+        manager.setEnabled(true)
+        #expect(manager.status == .requiresApproval)
+        #expect(manager.requiresApproval)
+        #expect(!manager.isEnabled)
+        #expect(manager.isToggleOn)
+        #expect(manager.lastErrorMessage == nil)
+
+        manager.openSystemSettingsLoginItems()
+        #expect(mock.openedSettingsCount == 1)
+
+        // User turns it back off -> unregistered cleanly
+        manager.setEnabled(false)
+        #expect(manager.status == .notRegistered)
+        #expect(!manager.isToggleOn)
+
+        // Outside .app bundle -> safely refuses with helpful message
+        mock.isRunningFromAppBundle = false
+        manager.setEnabled(true)
+        #expect(manager.status == .notFound)
+        #expect(manager.lastErrorMessage != nil)
+    }
 }
