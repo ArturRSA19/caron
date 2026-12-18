@@ -21,8 +21,8 @@ UNIVERSAL=0
 ALLOW_ADHOC=0
 SKIP_SIGN=0
 BUILD_DIR="$ROOT_DIR/build"
-APP_VERSION="0.4.0"
-APP_BUILD="4"
+APP_VERSION="0.5.0"
+APP_BUILD="5"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

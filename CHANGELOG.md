@@ -7,7 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.4.0] — Unreleased (Draft)
+## [0.5.0] — Unreleased (Draft)
+
+### Added
+- **5-Step First-Run Setup Assistant (`SetupAssistantView`):**
+  - Replaces the minimal onboarding screen and can be reopened anytime from the menu bar (**Setup Assistant…**) or **Preferences → General**.
+  - **Step 1 (Accessibility):** Explains why Accessibility is needed, opens System Settings, auto-detects when trust is granted, and detects stale macOS Accessibility entries caused by replacing `Caron.app` with a differently signed build (showing exact `−` remove / `+` re-add instructions).
+  - **Step 2 (Shells):** Detects installed Zsh, Bash, and Fish versions, previews the exact config file and managed snippet for each selected shell, and installs only checked shells with timestamped backups using the same safe logic as `caron install`.
+  - **Step 3 (Terminals):** Confirms Terminal.app and iTerm2, detects Visual Studio Code if installed, offers enabling it, and displays the `terminal.integrated.suggest.enabled` notice with one-click copy (**never modifies VS Code's `settings.json`**).
+  - **Step 4 (Live Test):** Prompts the user to open a new terminal and type `git `, automatically confirming when Caron delivers its first live suggestion popup (without logging or storing command buffers).
+  - **Step 5 (Launch at Login):** Offers optional startup at login and a quick keyboard summary.
+- **Optional Launch at Login (`SMAppService.mainApp`):**
+  - **Off by default**, available in Step 5 of the Setup Assistant and **Preferences → General**.
+  - Always reflects real macOS Login Items state (including external changes in System Settings → General → Login Items) and handles `.requiresApproval` cleanly with an **Open Login Items…** button.
+- **Automatic Safe Updates for Managed Shell Scripts:**
+  - On launch, Caron compares `~/.config/caron/init.{zsh,bash,fish}` against the bundled version (`# caron-script-version: 0.5.0`) and updates **only Caron-managed `init.*` files** (never touching `~/.zshrc`, `~/.bashrc`, or `config.fish`). Existing auto-reload refreshes open terminal tabs automatically.
+  - Protects manual user edits via SHA-256 hashes stored in `~/.config/caron/managed-scripts.json` (plus known legacy hashes for clean `0.1.0`–`0.4.0` upgrades); if local edits are detected, Caron never overwrites them silently and prompts the user to keep or back up & update.
+- **`caron doctor` Diagnostics & "Copy Diagnostics":**
+  - New `caron doctor` command (human-readable `✓`/`✗`/`!` output with `Fix:` hints on every issue, plus `--json`) checking app/CLI versions, app path, code signature (`Developer ID`, `Apple Development`, `Ad-hoc`, `Invalid`), live Accessibility & socket ping, helper symlink `~/.config/caron/bin/caron`, shells (script installed, version, config block, loaded in current shell), active terminal (`TERM_PROGRAM`, Preferences state, and safe DSR probe when applicable), and VS Code settings conflict.
+  - Privacy-scrubbed: replaces home paths and `/Users/<name>` with `~`, never prints certificate emails or command buffers.
+  - Added **Copy Diagnostics** button in **Preferences → General**.
+- **Open-Source Contribution Infrastructure:**
+  - Added macOS GitHub Actions CI (`.github/workflows/ci.yml`: script linting, `swift build`, `swift test`, and `caron-bench --check` with zero secrets/signing).
+  - Added [CONTRIBUTING.md](CONTRIBUTING.md), GitHub Issue forms (`bug_report.yml`, `terminal_or_shell_request.yml`, `feature_request.yml`), and Pull Request template.
+
+### Fixed
+- **VS Code (`f7167df`, `69c3da7`):** Never disable `AXManualAccessibility` if another assistive tool already enabled it; briefly retry cursor lookup on the first keystroke when returning from the code editor to the terminal.
+- **Isolated `$HOME` / `CARON_HOME` handling:** `ShellIntegrationManager`, `CaronCLI` (`install`/`uninstall`/`doctor`), `VSCodeConfigInspector`, and `PreferencesStore` now respect `CARON_HOME` and `$HOME` overrides instead of bypassing them via `homeDirectoryForCurrentUser`. Verified with a full end-to-end `install.sh` test in a fake home.
+- **Instant shell auto-reconnect after Caron restarts:** Reset reconnect backoff on `promptReady` in `init.zsh`, `init.bash`, and `caron bridge` (fixing a 2-second reconnect delay in Bash when reopening Caron), verified in real PTY tests across Zsh, Bash 5, and Fish 4.x (including stop/restart and frozen-daemon resilience).
+
+---
+
+## [0.4.0] — Released
 
 ### Added
 - **VS Code Integrated Terminal Diagnostics & Improvements (`Experimental`):**

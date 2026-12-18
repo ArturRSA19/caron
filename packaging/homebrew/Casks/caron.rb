@@ -1,6 +1,6 @@
 cask "caron" do
-  version "0.4.0"
-  # Replace with the SHA-256 printed by `Scripts/release.sh` (from Caron-0.4.0.zip.sha256)
+  version "0.5.0"
+  # Replace with the SHA-256 printed by `Scripts/release.sh` (from Caron-0.5.0.zip.sha256)
   # before publishing this cask to https://github.com/ArturRSA19/homebrew-caron.
   sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_ZIP"
 

@@ -1,5 +1,7 @@
 # Caron
 
+[![CI](https://github.com/ArturRSA19/caron/actions/workflows/ci.yml/badge.svg)](https://github.com/ArturRSA19/caron/actions/workflows/ci.yml)
+
 > Autocomplete visual nativo no estilo IDE para terminais no macOS. Open source (MIT), 100% local, sem telemetria.
 
 *[Read in English](README.md)*
@@ -14,6 +16,9 @@ O **Caron** é um aplicativo leve de barra de menus para macOS escrito em Swift 
 
 ## Recursos
 
+- **Assistente de Primeira Execução (5 passos):** Guia novos usuários sem precisar abrir o terminal para configurar — Acessibilidade (com detecção de permissão desatualizada após trocar de build), seleção e prévia de shells com backup (Zsh, Bash, Fish), Terminais e aviso somente-leitura do VS Code, teste ao vivo com `git ` e opção **Abrir ao iniciar sessão** (`SMAppService`, desligada por padrão). Pode ser reaberto a qualquer momento pelo menu (**Setup Assistant…**).
+- **Scripts de shell sempre atualizados (com proteção contra edições):** Ao abrir, o Caron mantém `~/.config/caron/init.{zsh,bash,fish}` sincronizados com a versão do app (sem nunca alterar `~/.zshrc`/`~/.bashrc`/`config.fish`) e usa hash SHA-256 para nunca sobrescrever arquivos editados à mão sem perguntar.
+- **Diagnóstico integrado (`caron doctor`):** Execute `caron doctor` (ou `caron doctor --json`, ou clique em **Copy Diagnostics** em **Preferences → General**) para um diagnóstico completo com `✓`/`✗`, dicas de correção e sem dados pessoais (troca o caminho da home por `~`).
 - **Visual nativo do macOS:** `NSPanel` `.floating` sem borda e não ativante (nunca rouba o foco do terminal) com blur nativo (`NSVisualEffectView`), cantos arredondados e troca automática entre modo claro e escuro do macOS com 4 temas originais em JSON (`Caron Mist`, `Caron Slate`, `Caron Ink`, `Caron Aurora`).
 - **Janela de Preferências em SwiftUI (`⌘,`):** Editor ao vivo de cores, fonte, raio, largura, altura de linha, opacidade e blur com pré-visualização interativa do overlay real; duplicação/reset de temas JSON personalizados; atalhos e ajuste de `CARON_KEYTIMEOUT`; terminais habilitados; e ativar/desativar por comando nos 716 comandos disponíveis.
 - **Integração Multi-Shell (Zsh, Bash ≥ 4.3, Fish 3.6+ / 4.x):**
@@ -149,7 +154,7 @@ Scripts/bundle-app.sh
 open build/Caron.app
 
 # Gerar pacote de release + SHA-256 (+ notarização Developer ID e appcast Sparkle opcionais)
-Scripts/release.sh --version 0.4.0 --universal
+Scripts/release.sh --version 0.5.0 --universal
 ```
 
 Para configurar assinatura **Developer ID Application**, notarização com `notarytool` e geração/guarda das chaves EdDSA do Sparkle, consulte [docs/distribution.md](docs/distribution.md) e o [CHANGELOG.md](CHANGELOG.md).
@@ -177,10 +182,12 @@ O comando `caron install`:
 3. Cria um backup com data/hora (`*.caron-backup.<timestamp>`).
 4. Instala `~/.config/caron/init.<shell>` e adiciona o bloco **depois** das ferramentas existentes, mantendo compatibilidade com `ng completion`, `compinit`, `oh-my-zsh`, `zsh-autosuggestions`, `starship`, `bash-preexec`, `~/.inputrc` e `fzf`.
 
-Verificar o status a qualquer momento:
+Verificar o status ou rodar diagnóstico completo (sem dados pessoais) a qualquer momento:
 
 ```bash
-./build/Caron.app/Contents/MacOS/caron status
+caron doctor          # saída legível com ✓/✗ e dicas de correção (home trocada por ~)
+caron doctor --json   # saída estruturada em JSON
+caron status          # resumo rápido de conexão e hooks
 ```
 
 Desfazer tudo de forma limpa (um shell específico ou todos; cria backups, remove os blocos e apaga `~/.config/caron/init.*`):
@@ -259,9 +266,9 @@ Valores aceitos em `blurMaterial`: `"popover"`, `"hudWindow"`, `"menu"`, `"sideb
 
 ## Como Contribuir
 
-Contribuições são muito bem-vindas! Ao enviar PRs:
-1. Mantenha tudo 100% local (sem chamadas de rede nem telemetria).
-2. Adicione testes para alterações no parser, escaping, motor de specs ou protocolo IPC (`swift test`).
+Contribuições são muito bem-vindas! Veja o guia completo em **[CONTRIBUTING.md](CONTRIBUTING.md)**. Regras principais ao enviar PRs:
+1. Mantenha tudo local-first (sem telemetria nem chamadas de rede sem opt-in).
+2. Adicione testes para alterações no parser, escaping, motor de specs, hooks de shell ou diagnóstico (`swift test`) e valide `swift run -c release caron-bench --check`.
 3. Garanta compilação limpa em Swift 6 com concorrência estrita.
 4. Para recompilar todas as specs do `withfig/autocomplete`: `node Scripts/compile-specs.mjs <pasta-src-withfig> Sources/SpecEngine/Resources/Specs --all`.
 

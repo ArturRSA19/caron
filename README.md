@@ -1,5 +1,7 @@
 # Caron
 
+[![CI](https://github.com/ArturRSA19/caron/actions/workflows/ci.yml/badge.svg)](https://github.com/ArturRSA19/caron/actions/workflows/ci.yml)
+
 > Native visual IDE-style autocomplete for macOS terminals. Open source (MIT), 100% local, zero telemetry.
 
 *[Leia em Português](README.pt-BR.md)*
@@ -14,6 +16,9 @@ Caron is a lightweight macOS menu bar application written in Swift 6 that render
 
 ## Features
 
+- **5-Step First-Run Setup Assistant:** Walks new users through Accessibility permission (including stale-signature detection after rebuilds), shell hook selection & preview with backups (Zsh, Bash, Fish), Terminal/VS Code setup (read-only settings notice), live `git ` verification, and optional Launch at Login (`SMAppService`, off by default) — re-openable anytime from the menu bar (**Setup Assistant…**).
+- **Self-Updating Shell Scripts (With Edit Protection):** On launch, Caron keeps `~/.config/caron/init.{zsh,bash,fish}` in sync with the app bundle (never modifying `~/.zshrc`/`~/.bashrc`/`config.fish`) and uses SHA-256 hashing so manually edited scripts are never overwritten without asking.
+- **Built-In Diagnostics (`caron doctor`):** Run `caron doctor` (or `caron doctor --json`, or click **Copy Diagnostics** in **Preferences → General**) for a privacy-scrubbed health check with `✓`/`✗` indicators and fix hints.
 - **Native macOS UI:** Borderless, non-activating `.floating` `NSPanel` with `NSVisualEffectView` blur, rounded corners, and automatic macOS Light/Dark theme switching across 4 original JSON themes (`Caron Mist`, `Caron Slate`, `Caron Ink`, `Caron Aurora`).
 - **SwiftUI Preferences Window (`⌘,`):** Live theme color, font, radius, width, opacity, and blur editor paired with an interactive live preview of the real overlay; custom JSON theme duplication/reset; shortcuts & `CARON_KEYTIMEOUT` settings; per-terminal toggles; and per-command enable/disable across all 716 specs.
 - **Multi-Shell Integration (Zsh, Bash ≥ 4.3, Fish 3.6+ / 4.x):**
@@ -149,7 +154,7 @@ Scripts/bundle-app.sh
 open build/Caron.app
 
 # Build a distributable release archive + SHA-256 (+ optional Developer ID notarization & Sparkle appcast)
-Scripts/release.sh --version 0.4.0 --universal
+Scripts/release.sh --version 0.5.0 --universal
 ```
 
 For Developer ID signing, `notarytool` notarization, and Sparkle EdDSA key setup, see [docs/distribution.md](docs/distribution.md) and [CHANGELOG.md](CHANGELOG.md).
@@ -177,10 +182,12 @@ What `caron install` does:
 3. Creates a timestamped backup of your shell config (`*.caron-backup.<timestamp>`).
 4. Installs `~/.config/caron/init.<shell>` and appends the managed block **after** existing tools so `ng completion`, `compinit`, `oh-my-zsh`, `zsh-autosuggestions`, `starship`, `bash-preexec`, `~/.inputrc`, and `fzf` remain compatible.
 
-Check status anytime:
+Check status or run full privacy-scrubbed diagnostics anytime:
 
 ```bash
-./build/Caron.app/Contents/MacOS/caron status
+caron doctor          # human-readable ✓/✗ diagnostics with fix hints (home scrubbed to ~)
+caron doctor --json   # structured JSON diagnostics
+caron status          # quick connection & shell summary
 ```
 
 Undo cleanly (for one shell or all shells; creates backups, removes managed blocks, and deletes `~/.config/caron/init.*`):
@@ -274,9 +281,9 @@ Supported `blurMaterial` values: `"popover"`, `"hudWindow"`, `"menu"`, `"sidebar
 
 ## Contributing
 
-Contributions are welcome! Please:
-1. Keep everything 100% local (no network calls or telemetry).
-2. Add unit/integration tests for parser, escaping, spec evaluation, and IPC changes (`swift test`).
+Contributions are welcome! See **[CONTRIBUTING.md](CONTRIBUTING.md)** for full build, testing, spec-recompilation, and PR guidelines. Key rules:
+1. Keep everything local-first (no telemetry or unsolicited network calls).
+2. Add unit/PTY tests for parser, escaping, spec evaluation, shell hooks, or diagnostics (`swift test`) and verify `swift run -c release caron-bench --check`.
 3. Ensure Swift 6 strict concurrency builds cleanly with zero warnings.
 4. Recompile all specs with `node Scripts/compile-specs.mjs <withfig-src> Sources/SpecEngine/Resources/Specs --all`.
 
