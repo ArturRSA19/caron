@@ -1,11 +1,30 @@
 import Foundation
 import IPC
+import Parser
 
 public struct ShellInstallPlan: Sendable, Equatable {
-    public let zshrcURL: URL
+    public let shell: ShellKind
+    public let configFileURL: URL
     public let installedScriptURL: URL
     public let snippetToAdd: String
     public let alreadyInstalled: Bool
+
+    /// Backward-compatible alias for Zsh callers.
+    public var zshrcURL: URL { configFileURL }
+
+    public init(
+        shell: ShellKind = .zsh,
+        configFileURL: URL,
+        installedScriptURL: URL,
+        snippetToAdd: String,
+        alreadyInstalled: Bool
+    ) {
+        self.shell = shell
+        self.configFileURL = configFileURL
+        self.installedScriptURL = installedScriptURL
+        self.snippetToAdd = snippetToAdd
+        self.alreadyInstalled = alreadyInstalled
+    }
 
     public init(
         zshrcURL: URL,
@@ -13,132 +32,377 @@ public struct ShellInstallPlan: Sendable, Equatable {
         snippetToAdd: String,
         alreadyInstalled: Bool
     ) {
-        self.zshrcURL = zshrcURL
-        self.installedScriptURL = installedScriptURL
-        self.snippetToAdd = snippetToAdd
-        self.alreadyInstalled = alreadyInstalled
+        self.init(
+            shell: .zsh,
+            configFileURL: zshrcURL,
+            installedScriptURL: installedScriptURL,
+            snippetToAdd: snippetToAdd,
+            alreadyInstalled: alreadyInstalled
+        )
     }
 }
 
 public struct ShellInstallResult: Sendable, Equatable {
+    public let shell: ShellKind
     public let backupURL: URL?
     public let installedScriptURL: URL
-    public let modifiedZshrc: Bool
+    public let modifiedConfigFile: Bool
 
-    public init(backupURL: URL?, installedScriptURL: URL, modifiedZshrc: Bool) {
+    /// Backward-compatible alias for Zsh callers.
+    public var modifiedZshrc: Bool { modifiedConfigFile }
+
+    public init(
+        shell: ShellKind = .zsh,
+        backupURL: URL?,
+        installedScriptURL: URL,
+        modifiedConfigFile: Bool
+    ) {
+        self.shell = shell
         self.backupURL = backupURL
         self.installedScriptURL = installedScriptURL
-        self.modifiedZshrc = modifiedZshrc
+        self.modifiedConfigFile = modifiedConfigFile
+    }
+
+    public init(backupURL: URL?, installedScriptURL: URL, modifiedZshrc: Bool) {
+        self.init(
+            shell: .zsh,
+            backupURL: backupURL,
+            installedScriptURL: installedScriptURL,
+            modifiedConfigFile: modifiedZshrc
+        )
     }
 }
 
 public struct ShellUninstallResult: Sendable, Equatable {
+    public let shell: ShellKind
     public let backupURL: URL?
-    public let removedBlockFromZshrc: Bool
+    public let removedBlockFromConfig: Bool
     public let removedScriptFile: Bool
 
-    public init(backupURL: URL?, removedBlockFromZshrc: Bool, removedScriptFile: Bool) {
+    /// Backward-compatible alias for Zsh callers.
+    public var removedBlockFromZshrc: Bool { removedBlockFromConfig }
+
+    public init(
+        shell: ShellKind = .zsh,
+        backupURL: URL?,
+        removedBlockFromConfig: Bool,
+        removedScriptFile: Bool
+    ) {
+        self.shell = shell
         self.backupURL = backupURL
-        self.removedBlockFromZshrc = removedBlockFromZshrc
+        self.removedBlockFromConfig = removedBlockFromConfig
         self.removedScriptFile = removedScriptFile
+    }
+
+    public init(backupURL: URL?, removedBlockFromZshrc: Bool, removedScriptFile: Bool) {
+        self.init(
+            shell: .zsh,
+            backupURL: backupURL,
+            removedBlockFromConfig: removedBlockFromZshrc,
+            removedScriptFile: removedScriptFile
+        )
     }
 }
 
+public struct DetectedShellInfo: Sendable, Equatable {
+    public let shell: ShellKind
+    public let binaryPath: String?
+    public let version: String?
+    public let isSupported: Bool
+    public let note: String?
+}
+
 public enum ShellIntegrationError: Error, LocalizedError, Sendable {
-    case bundledScriptNotFound
+    case bundledScriptNotFound(ShellKind)
     case cancelledByUser
 
     public var errorDescription: String? {
         switch self {
-        case .bundledScriptNotFound:
-            return "Bundled init.zsh script was not found inside Caron resources."
+        case .bundledScriptNotFound(let shell):
+            return "Bundled init.\(shell.rawValue) script was not found inside Caron resources."
         case .cancelledByUser:
             return "Installation cancelled by user."
         }
     }
 }
 
-/// Manages safe, reversible Zsh integration (`~/.zshrc` backup, preview, confirmation, and uninstall).
+/// Manages safe, reversible Zsh, Bash, and Fish integrations (config backup, preview, confirmation, and uninstall).
 public enum ShellIntegrationManager {
     public static let beginMarker = "# >>> caron initialize >>>"
     public static let endMarker = "# <<< caron initialize <<<"
 
-    public static func bundledZshInitURL() -> URL? {
-        Bundle.module.url(forResource: "init", withExtension: "zsh", subdirectory: "Shell/zsh")
+    // MARK: - Resource & Path Resolution
+
+    public static func bundledInitURL(for shell: ShellKind) -> URL? {
+        switch shell {
+        case .zsh:
+            return Bundle.module.url(forResource: "init", withExtension: "zsh", subdirectory: "Shell/zsh")
+        case .bash:
+            return Bundle.module.url(forResource: "init", withExtension: "bash", subdirectory: "Shell/bash")
+        case .fish:
+            return Bundle.module.url(forResource: "init", withExtension: "fish", subdirectory: "Shell/fish")
+        }
     }
 
-    public static func defaultConfigDirectory(homeURL: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+    public static func bundledZshInitURL() -> URL? {
+        bundledInitURL(for: .zsh)
+    }
+
+    public static func bundledBashInitURL() -> URL? {
+        bundledInitURL(for: .bash)
+    }
+
+    public static func bundledFishInitURL() -> URL? {
+        bundledInitURL(for: .fish)
+    }
+
+    public static func defaultConfigDirectory(
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
         homeURL.appendingPathComponent(".config/caron", isDirectory: true)
     }
 
-    public static func defaultInstalledZshScriptURL(homeURL: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
-        defaultConfigDirectory(homeURL: homeURL).appendingPathComponent("init.zsh")
+    public static func defaultInstalledScriptURL(
+        for shell: ShellKind,
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        defaultConfigDirectory(homeURL: homeURL).appendingPathComponent("init.\(shell.rawValue)")
     }
 
-    public static func defaultZshrcURL(homeURL: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+    public static func defaultInstalledZshScriptURL(
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        defaultInstalledScriptURL(for: .zsh, homeURL: homeURL)
+    }
+
+    public static func defaultZshrcURL(
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
         homeURL.appendingPathComponent(".zshrc")
     }
 
+    public static func defaultBashrcURL(
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        let fm = FileManager.default
+        let bashrc = homeURL.appendingPathComponent(".bashrc")
+        let bashProfile = homeURL.appendingPathComponent(".bash_profile")
+        if fm.fileExists(atPath: bashrc.path) {
+            return bashrc
+        }
+        if fm.fileExists(atPath: bashProfile.path) {
+            return bashProfile
+        }
+        return bashrc
+    }
+
+    public static func defaultFishConfigURL(
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        homeURL.appendingPathComponent(".config/fish/config.fish")
+    }
+
+    public static func defaultConfigFileURL(
+        for shell: ShellKind,
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        switch shell {
+        case .zsh: return defaultZshrcURL(homeURL: homeURL)
+        case .bash: return defaultBashrcURL(homeURL: homeURL)
+        case .fish: return defaultFishConfigURL(homeURL: homeURL)
+        }
+    }
+
+    // MARK: - Snippets
+
+    public static func snippet(
+        for shell: ShellKind,
+        scriptURL: URL,
+        cliBinaryPath: String? = nil
+    ) -> String {
+        let escapedScript = scriptURL.path.replacingOccurrences(of: "\"", with: "\\\"")
+        let escapedCLI = cliBinaryPath?.replacingOccurrences(of: "\"", with: "\\\"")
+
+        switch shell {
+        case .zsh:
+            if let escapedCLI, !escapedCLI.isEmpty {
+                return """
+                \(beginMarker)
+                [[ -z "${CARON_CLI:-}" && -x "\(escapedCLI)" ]] && export CARON_CLI="\(escapedCLI)"
+                [[ -f "\(escapedScript)" ]] && source "\(escapedScript)"
+                \(endMarker)
+                """
+            }
+            return """
+            \(beginMarker)
+            [[ -f "\(escapedScript)" ]] && source "\(escapedScript)"
+            \(endMarker)
+            """
+
+        case .bash:
+            if let escapedCLI, !escapedCLI.isEmpty {
+                return """
+                \(beginMarker)
+                [[ -z "${CARON_CLI:-}" && -x "\(escapedCLI)" ]] && export CARON_CLI="\(escapedCLI)"
+                [[ -f "\(escapedScript)" ]] && source "\(escapedScript)"
+                \(endMarker)
+                """
+            }
+            return """
+            \(beginMarker)
+            [[ -f "\(escapedScript)" ]] && source "\(escapedScript)"
+            \(endMarker)
+            """
+
+        case .fish:
+            if let escapedCLI, !escapedCLI.isEmpty {
+                return """
+                \(beginMarker)
+                if not set -q CARON_CLI; and test -x "\(escapedCLI)"
+                    set -gx CARON_CLI "\(escapedCLI)"
+                end
+                test -f "\(escapedScript)"; and source "\(escapedScript)"
+                \(endMarker)
+                """
+            }
+            return """
+            \(beginMarker)
+            test -f "\(escapedScript)"; and source "\(escapedScript)"
+            \(endMarker)
+            """
+        }
+    }
+
     public static func snippet(forScriptURL scriptURL: URL) -> String {
-        let escapedPath = scriptURL.path.replacingOccurrences(of: "\"", with: "\\\"")
-        return """
-        \(beginMarker)
-        [[ -f "\(escapedPath)" ]] && source "\(escapedPath)"
-        \(endMarker)
-        """
+        snippet(for: .zsh, scriptURL: scriptURL, cliBinaryPath: nil)
+    }
+
+    // MARK: - Status & Version Detection
+
+    public static func isInstalled(
+        shell: ShellKind,
+        configFileURL: URL? = nil,
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let target = configFileURL ?? defaultConfigFileURL(for: shell, homeURL: homeURL)
+        if containsManagedBlock(in: target) {
+            return true
+        }
+        // For Bash on macOS, check both ~/.bashrc and ~/.bash_profile if no explicit file was passed.
+        if shell == .bash && configFileURL == nil {
+            let bashProfile = homeURL.appendingPathComponent(".bash_profile")
+            if containsManagedBlock(in: bashProfile) {
+                return true
+            }
+        }
+        return false
     }
 
     public static func isInstalled(zshrcURL: URL = defaultZshrcURL()) -> Bool {
-        guard let content = try? String(contentsOf: zshrcURL, encoding: .utf8) else { return false }
-        return content.contains(beginMarker) && content.contains(endMarker)
+        containsManagedBlock(in: zshrcURL)
     }
 
-    /// Prepares the exact installation plan so callers can display the line to be added and ask for confirmation.
-    public static func makeZshInstallPlan(
-        zshrcURL: URL = defaultZshrcURL(),
-        targetScriptURL: URL = defaultInstalledZshScriptURL()
+    /// Detects the best available binary and version for `shell` on this machine.
+    public static func detectShellInfo(for shell: ShellKind) -> DetectedShellInfo {
+        let candidates: [String]
+        switch shell {
+        case .zsh:
+            candidates = ["/opt/homebrew/bin/zsh", "/usr/local/bin/zsh", "/bin/zsh"]
+        case .bash:
+            candidates = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash"]
+        case .fish:
+            candidates = ["/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish"]
+        }
+
+        let fm = FileManager.default
+        guard let binary = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+            return DetectedShellInfo(
+                shell: shell,
+                binaryPath: nil,
+                version: nil,
+                isSupported: false,
+                note: "\(shell.rawValue) is not installed on this Mac."
+            )
+        }
+
+        let version = queryShellVersion(shell: shell, binaryPath: binary)
+        let (major, minor) = parseMajorMinor(version)
+
+        switch shell {
+        case .zsh:
+            return DetectedShellInfo(shell: .zsh, binaryPath: binary, version: version, isSupported: true, note: nil)
+        case .bash:
+            let ok = major > 4 || (major == 4 && minor >= 3)
+            let note = ok
+                ? (binary == "/bin/bash" ? nil : "Use \(binary) (macOS /bin/bash 3.2 is not supported).")
+                : "Found Bash \(version ?? "3.2") at \(binary). Caron requires Bash >= 4.3 (`brew install bash`)."
+            return DetectedShellInfo(shell: .bash, binaryPath: binary, version: version, isSupported: ok, note: note)
+        case .fish:
+            let ok = major > 3 || (major == 3 && minor >= 6)
+            let note = ok
+                ? nil
+                : "Found Fish \(version ?? "unknown") at \(binary). Caron requires Fish >= 3.6 (`brew install fish`)."
+            return DetectedShellInfo(shell: .fish, binaryPath: binary, version: version, isSupported: ok, note: note)
+        }
+    }
+
+    // MARK: - Generic Multi-Shell Plan / Install / Uninstall
+
+    public static func makeInstallPlan(
+        for shell: ShellKind,
+        configFileURL: URL? = nil,
+        targetScriptURL: URL? = nil,
+        cliBinaryPath: String? = nil,
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> ShellInstallPlan {
-        let block = snippet(forScriptURL: targetScriptURL)
+        let rcURL = configFileURL ?? defaultConfigFileURL(for: shell, homeURL: homeURL)
+        let scriptURL = targetScriptURL ?? defaultInstalledScriptURL(for: shell, homeURL: homeURL)
+        let block = snippet(for: shell, scriptURL: scriptURL, cliBinaryPath: cliBinaryPath)
         return ShellInstallPlan(
-            zshrcURL: zshrcURL,
-            installedScriptURL: targetScriptURL,
+            shell: shell,
+            configFileURL: rcURL,
+            installedScriptURL: scriptURL,
             snippetToAdd: block,
-            alreadyInstalled: isInstalled(zshrcURL: zshrcURL)
+            alreadyInstalled: containsManagedBlock(in: rcURL)
         )
     }
 
-    /// Copies the bundled `init.zsh`, creates a timestamped backup of `~/.zshrc`, and appends the Caron block
-    /// at the end of `~/.zshrc` (after existing completions such as `ng completion`, `compinit`, etc.).
-    public static func installZsh(
+    public static func install(
         plan: ShellInstallPlan,
-        sourceScriptURL: URL? = bundledZshInitURL()
+        sourceScriptURL: URL? = nil
     ) throws -> ShellInstallResult {
-        guard let sourceScriptURL, FileManager.default.fileExists(atPath: sourceScriptURL.path) else {
-            throw ShellIntegrationError.bundledScriptNotFound
+        let resolvedSource = sourceScriptURL ?? bundledInitURL(for: plan.shell)
+        guard let resolvedSource, FileManager.default.fileExists(atPath: resolvedSource.path) else {
+            throw ShellIntegrationError.bundledScriptNotFound(plan.shell)
         }
 
         let fm = FileManager.default
         let scriptDir = plan.installedScriptURL.deletingLastPathComponent()
         try fm.createDirectory(at: scriptDir, withIntermediateDirectories: true)
 
-        let scriptData = try Data(contentsOf: sourceScriptURL)
+        let scriptData = try Data(contentsOf: resolvedSource)
         try scriptData.write(to: plan.installedScriptURL, options: .atomic)
+
+        let configDir = plan.configFileURL.deletingLastPathComponent()
+        if !fm.fileExists(atPath: configDir.path) {
+            try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        }
 
         var backupURL: URL? = nil
         var existingContent = ""
-        if fm.fileExists(atPath: plan.zshrcURL.path) {
-            existingContent = try String(contentsOf: plan.zshrcURL, encoding: .utf8)
-            backupURL = try createBackup(of: plan.zshrcURL)
+        if fm.fileExists(atPath: plan.configFileURL.path) {
+            existingContent = try String(contentsOf: plan.configFileURL, encoding: .utf8)
+            backupURL = try createBackup(of: plan.configFileURL)
         }
 
         if existingContent.contains(beginMarker) && existingContent.contains(endMarker) {
-            // Update the block in place cleanly without duplicating.
             let updated = replaceManagedBlock(in: existingContent, with: plan.snippetToAdd)
-            try updated.write(to: plan.zshrcURL, atomically: true, encoding: .utf8)
+            try updated.write(to: plan.configFileURL, atomically: true, encoding: .utf8)
             return ShellInstallResult(
+                shell: plan.shell,
                 backupURL: backupURL,
                 installedScriptURL: plan.installedScriptURL,
-                modifiedZshrc: updated != existingContent
+                modifiedConfigFile: updated != existingContent
             )
         }
 
@@ -152,52 +416,133 @@ public enum ShellIntegrationManager {
         newContent.append(plan.snippetToAdd)
         newContent.append("\n")
 
-        try newContent.write(to: plan.zshrcURL, atomically: true, encoding: .utf8)
+        try newContent.write(to: plan.configFileURL, atomically: true, encoding: .utf8)
         return ShellInstallResult(
+            shell: plan.shell,
             backupURL: backupURL,
             installedScriptURL: plan.installedScriptURL,
-            modifiedZshrc: true
+            modifiedConfigFile: true
         )
     }
 
-    /// Reversibly uninstalls Caron from `~/.zshrc` (with backup) and removes the installed `init.zsh`.
-    public static func uninstallZsh(
-        zshrcURL: URL = defaultZshrcURL(),
-        installedScriptURL: URL = defaultInstalledZshScriptURL()
+    public static func uninstall(
+        shell: ShellKind,
+        configFileURL: URL? = nil,
+        installedScriptURL: URL? = nil,
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
     ) throws -> ShellUninstallResult {
         let fm = FileManager.default
+        let targetConfig = configFileURL ?? defaultConfigFileURL(for: shell, homeURL: homeURL)
+        let targetScript = installedScriptURL ?? defaultInstalledScriptURL(for: shell, homeURL: homeURL)
+
+        var candidateConfigs: [URL] = [targetConfig]
+        if shell == .bash && configFileURL == nil {
+            let other = targetConfig.lastPathComponent == ".bashrc"
+                ? homeURL.appendingPathComponent(".bash_profile")
+                : homeURL.appendingPathComponent(".bashrc")
+            if !candidateConfigs.contains(other) {
+                candidateConfigs.append(other)
+            }
+        }
+
         var backupURL: URL? = nil
         var removedBlock = false
 
-        if fm.fileExists(atPath: zshrcURL.path) {
-            let content = try String(contentsOf: zshrcURL, encoding: .utf8)
+        for cfg in candidateConfigs {
+            guard fm.fileExists(atPath: cfg.path) else { continue }
+            let content = try String(contentsOf: cfg, encoding: .utf8)
             if content.contains(beginMarker) && content.contains(endMarker) {
-                backupURL = try createBackup(of: zshrcURL)
+                let bk = try createBackup(of: cfg)
+                if backupURL == nil { backupURL = bk }
                 let cleaned = removeManagedBlock(from: content)
-                try cleaned.write(to: zshrcURL, atomically: true, encoding: .utf8)
+                try cleaned.write(to: cfg, atomically: true, encoding: .utf8)
                 removedBlock = true
             }
         }
 
         var removedScript = false
-        if fm.fileExists(atPath: installedScriptURL.path) {
-            try fm.removeItem(at: installedScriptURL)
+        if fm.fileExists(atPath: targetScript.path) {
+            try fm.removeItem(at: targetScript)
             removedScript = true
-            // Remove ~/.config/caron if empty.
-            let dir = installedScriptURL.deletingLastPathComponent()
+            let dir = targetScript.deletingLastPathComponent()
             if let remaining = try? fm.contentsOfDirectory(atPath: dir.path), remaining.isEmpty {
                 try? fm.removeItem(at: dir)
             }
         }
 
         return ShellUninstallResult(
+            shell: shell,
             backupURL: backupURL,
-            removedBlockFromZshrc: removedBlock,
+            removedBlockFromConfig: removedBlock,
             removedScriptFile: removedScript
         )
     }
 
+    // MARK: - Backward-Compatible Zsh Wrappers
+
+    public static func makeZshInstallPlan(
+        zshrcURL: URL = defaultZshrcURL(),
+        targetScriptURL: URL = defaultInstalledZshScriptURL()
+    ) -> ShellInstallPlan {
+        makeInstallPlan(for: .zsh, configFileURL: zshrcURL, targetScriptURL: targetScriptURL)
+    }
+
+    public static func installZsh(
+        plan: ShellInstallPlan,
+        sourceScriptURL: URL? = bundledZshInitURL()
+    ) throws -> ShellInstallResult {
+        try install(plan: plan, sourceScriptURL: sourceScriptURL)
+    }
+
+    public static func uninstallZsh(
+        zshrcURL: URL = defaultZshrcURL(),
+        installedScriptURL: URL = defaultInstalledZshScriptURL()
+    ) throws -> ShellUninstallResult {
+        try uninstall(shell: .zsh, configFileURL: zshrcURL, installedScriptURL: installedScriptURL)
+    }
+
     // MARK: - Helpers
+
+    private static func containsManagedBlock(in url: URL) -> Bool {
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else { return false }
+        return content.contains(beginMarker) && content.contains(endMarker)
+    }
+
+    private static func queryShellVersion(shell: ShellKind, binaryPath: String) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binaryPath)
+        switch shell {
+        case .zsh:
+            proc.arguments = ["-f", "-c", "echo $ZSH_VERSION"]
+        case .bash:
+            proc.arguments = ["--noprofile", "--norc", "-c", "printf '%s' \"$BASH_VERSION\""]
+        case .fish:
+            proc.arguments = ["--no-config", "-c", "printf '%s' \"$FISH_VERSION\""]
+            proc.environment = ["HOME": "/tmp", "PATH": "/usr/bin:/bin"]
+        }
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        proc.standardInput = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return nil }
+            let raw = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw?.isEmpty == false ? raw : nil
+        } catch {
+            return nil
+        }
+    }
+
+    private static func parseMajorMinor(_ version: String?) -> (Int, Int) {
+        guard let version else { return (0, 0) }
+        let parts = version.split(separator: ".")
+        let major = parts.first.flatMap { Int($0.prefix(while: \.isNumber)) } ?? 0
+        let minor = parts.dropFirst().first.flatMap { Int($0.prefix(while: \.isNumber)) } ?? 0
+        return (major, minor)
+    }
 
     private static func createBackup(of fileURL: URL) throws -> URL {
         let formatter = DateFormatter()
@@ -234,7 +579,6 @@ public enum ShellIntegrationManager {
         var lower = startRange.lowerBound
         var upper = endRange.upperBound
 
-        // Clean up at most one trailing newline and leading blank line added by Caron.
         if upper < content.endIndex && content[upper] == "\n" {
             upper = content.index(after: upper)
         }

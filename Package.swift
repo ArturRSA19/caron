@@ -47,7 +47,7 @@ let package = Package(
         ),
         .target(
             name: "ShellIntegration",
-            dependencies: ["IPC"],
+            dependencies: ["IPC", "Parser"],
             resources: [
                 .copy("Resources/Shell")
             ]
@@ -74,6 +74,7 @@ let package = Package(
             name: "CaronCLI",
             dependencies: [
                 "IPC",
+                "Parser",
                 "ShellIntegration",
             ]
         ),

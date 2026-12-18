@@ -45,6 +45,93 @@ typeset -g _CARON_ORIG_ESC_WIDGET="${_CARON_ORIG_ESC_WIDGET:-}"
 typeset -g _CARON_DISPATCHERS_INSTALLED="${_CARON_DISPATCHERS_INSTALLED:-0}"
 typeset -g _CARON_READ_BUF=""
 typeset -gF _CARON_RETRY_AFTER=0
+typeset -gi _CARON_DSR_DONE=0
+typeset -g _CARON_PROMPT_ROW=""
+typeset -g _CARON_PROMPT_COL=""
+typeset -g _CARON_CLI_PATH=""
+
+# DSR is ONLY enabled on experimental terminals that lack AXBoundsForRange.
+# Terminal.app and iTerm2 NEVER send `\e[6n`.
+_caron_needs_dsr() {
+  [[ -n "${CARON_FORCE_DSR:-}" ]] && return 0
+  case "${TERM_PROGRAM:-}" in
+    Apple_Terminal|iTerm.app) return 1 ;;
+    ghostty|WezTerm|vscode)   return 0 ;;
+  esac
+  [[ -n "${GHOSTTY_RESOURCES_DIR:-}" || -n "${WEZTERM_PANE:-}" || -n "${VSCODE_INJECTION:-}" ]] && return 0
+  return 1
+}
+
+_caron_find_cli() {
+  [[ -n "$_CARON_CLI_PATH" && -x "$_CARON_CLI_PATH" ]] && return 0
+  if [[ -n "${CARON_CLI:-}" && -x "$CARON_CLI" ]]; then
+    _CARON_CLI_PATH="$CARON_CLI"
+    return 0
+  fi
+  local candidate
+  for candidate in "${commands[caron]:-}" "/Applications/Caron.app/Contents/MacOS/caron" "$HOME/Applications/Caron.app/Contents/MacOS/caron"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      _CARON_CLI_PATH="$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+_caron_maybe_query_dsr() {
+  (( _CARON_DSR_DONE == 1 )) && return 0
+  if ! _caron_needs_dsr; then
+    _CARON_DSR_DONE=1
+    return 0
+  fi
+  if ! _caron_find_cli; then
+    _CARON_DSR_DONE=1
+    return 0
+  fi
+
+  local dsr_out="" rc=0
+  dsr_out="$("$_CARON_CLI_PATH" dsr --timeout-ms 35 2>/dev/null)" || rc=$?
+  if (( rc == 2 )); then
+    # Typeahead already queued on TTY; skip DSR cleanly and retry once idle.
+    return 0
+  fi
+
+  _CARON_DSR_DONE=1
+  if [[ -n "$dsr_out" ]]; then
+    local line1="${dsr_out%%$'\n'*}"
+    local line2=""
+    if [[ "$dsr_out" == *$'\n'* ]]; then
+      line2="${dsr_out#*$'\n'}"
+      line2="${line2%%$'\n'*}"
+    fi
+    local r="${line1%% *}"
+    local c="${line1#* }"
+    if (( rc == 0 )) && [[ "$r" == <-> && "$c" == <-> && r -gt 0 && c -gt 0 ]]; then
+      local offset_cols=$(( c - 1 - CURSOR ))
+      if (( offset_cols >= 0 )); then
+        _CARON_PROMPT_ROW="$r"
+        _CARON_PROMPT_COL="$(( offset_cols + 1 ))"
+      else
+        _CARON_PROMPT_ROW="$r"
+        _CARON_PROMPT_COL="1"
+      fi
+    fi
+    if [[ -n "$line2" ]]; then
+      local i=1 len=${#line2} bh ch text=""
+      while (( i + 1 <= len )); do
+        bh="${line2[i,i+1]}"
+        if (( 16#$bh >= 32 && 16#$bh != 127 )); then
+          printf -v ch "\\x${bh}"
+          text+="$ch"
+        fi
+        (( i += 2 ))
+      done
+      if [[ -n "$text" ]]; then
+        LBUFFER+="$text"
+      fi
+    fi
+  fi
+}
 
 # Resolve socket path: CARON_SOCKET > $TMPDIR/caron.sock (if <= 100 bytes) > /tmp/caron-$UID/ipc.sock
 _caron_resolve_socket() {
@@ -195,13 +282,17 @@ _caron_ensure_connected() {
   zle -F -w "$_CARON_FD" _caron_on_fd_readable 2>/dev/null
 
   # Send one-time session registration `hello`.
-  local esc_sid esc_ver esc_tty esc_term
+  local esc_sid esc_ver esc_tty esc_term esc_pane pane_field=""
   _caron_json_escape "$_CARON_SESSION_ID"; esc_sid="$REPLY"
   _caron_json_escape "${ZSH_VERSION:-5.9}"; esc_ver="$REPLY"
   _caron_json_escape "${TTY:-/dev/tty}"; esc_tty="$REPLY"
   _caron_json_escape "${TERM_PROGRAM:-}"; esc_term="$REPLY"
+  if [[ -n "${WEZTERM_PANE:-}" ]]; then
+    _caron_json_escape "$WEZTERM_PANE"; esc_pane="$REPLY"
+    pane_field=",\"weztermPaneId\":\"${esc_pane}\""
+  fi
 
-  local hello="{\"v\":1,\"type\":\"hello\",\"sessionId\":\"${esc_sid}\",\"shell\":\"zsh\",\"shellVersion\":\"${esc_ver}\",\"pid\":$$,\"tty\":\"${esc_tty}\",\"termProgram\":\"${esc_term}\",\"columns\":${COLUMNS:-80},\"lines\":${LINES:-24}}"$'\n'
+  local hello="{\"v\":1,\"type\":\"hello\",\"sessionId\":\"${esc_sid}\",\"shell\":\"zsh\",\"shellVersion\":\"${esc_ver}\",\"pid\":$$,\"tty\":\"${esc_tty}\",\"termProgram\":\"${esc_term}\",\"columns\":${COLUMNS:-80},\"lines\":${LINES:-24}${pane_field}}"$'\n'
   _caron_write_line "$hello" || return 1
   return 0
 }
@@ -408,6 +499,8 @@ _caron_send_buffer_update() {
     return 0
   fi
 
+  _caron_maybe_query_dsr
+
   local dedup_key="${CURSOR}:${PWD}:${BUFFER}"
   [[ "$dedup_key" == "$_CARON_LAST_SENT_KEY" ]] && return 0
 
@@ -420,7 +513,17 @@ _caron_send_buffer_update() {
   _caron_json_escape "$BUFFER"; esc_buf="$REPLY"
   _caron_json_escape "$PWD"; esc_cwd="$REPLY"
 
-  local msg="{\"v\":1,\"type\":\"bufferUpdate\",\"sessionId\":\"${esc_sid}\",\"seq\":${_CARON_SEQ},\"buffer\":\"${esc_buf}\",\"cursor\":${CURSOR},\"cwd\":\"${esc_cwd}\",\"columns\":${COLUMNS:-80},\"lines\":${LINES:-24}}"$'\n'
+  local cursor_fields=""
+  if [[ -n "$_CARON_PROMPT_ROW" && -n "$_CARON_PROMPT_COL" ]]; then
+    local cols="${COLUMNS:-80}"
+    (( cols < 1 )) && cols=80
+    local total=$(( (_CARON_PROMPT_COL - 1) + CURSOR ))
+    local cur_row=$(( _CARON_PROMPT_ROW + (total / cols) ))
+    local cur_col=$(( (total % cols) + 1 ))
+    cursor_fields=",\"cursorRow\":${cur_row},\"cursorCol\":${cur_col}"
+  fi
+
+  local msg="{\"v\":1,\"type\":\"bufferUpdate\",\"sessionId\":\"${esc_sid}\",\"seq\":${_CARON_SEQ},\"buffer\":\"${esc_buf}\",\"cursor\":${CURSOR},\"cwd\":\"${esc_cwd}\",\"columns\":${COLUMNS:-80},\"lines\":${LINES:-24}${cursor_fields}}"$'\n'
   _caron_write_line "$msg"
 }
 
@@ -650,6 +753,9 @@ _caron_preexec() {
   _caron_close_menu
   KEYTIMEOUT="$_CARON_USER_KEYTIMEOUT"
   _CARON_LAST_SENT_KEY=""
+  _CARON_DSR_DONE=0
+  _CARON_PROMPT_ROW=""
+  _CARON_PROMPT_COL=""
   [[ -n "$_CARON_FD" ]] || return 0
   (( _CARON_SEQ++ ))
   local esc_sid esc_cwd
@@ -681,12 +787,19 @@ _caron_precmd() {
   _caron_close_menu
   KEYTIMEOUT="${CARON_KEYTIMEOUT:-1}"
   _CARON_LAST_SENT_KEY=""
+  _CARON_DSR_DONE=0
+  _CARON_PROMPT_ROW=""
+  _CARON_PROMPT_COL=""
   _caron_ensure_connected || return 0
   (( _CARON_SEQ++ ))
-  local esc_sid esc_cwd
+  local esc_sid esc_cwd esc_pane pane_field=""
   _caron_json_escape "$_CARON_SESSION_ID"; esc_sid="$REPLY"
   _caron_json_escape "$PWD"; esc_cwd="$REPLY"
-  local msg="{\"v\":1,\"type\":\"promptReady\",\"sessionId\":\"${esc_sid}\",\"seq\":${_CARON_SEQ},\"cwd\":\"${esc_cwd}\",\"columns\":${COLUMNS:-80},\"lines\":${LINES:-24}}"$'\n'
+  if [[ -n "${WEZTERM_PANE:-}" ]]; then
+    _caron_json_escape "$WEZTERM_PANE"; esc_pane="$REPLY"
+    pane_field=",\"weztermPaneId\":\"${esc_pane}\""
+  fi
+  local msg="{\"v\":1,\"type\":\"promptReady\",\"sessionId\":\"${esc_sid}\",\"seq\":${_CARON_SEQ},\"cwd\":\"${esc_cwd}\",\"columns\":${COLUMNS:-80},\"lines\":${LINES:-24}${pane_field}}"$'\n'
   _caron_write_line "$msg"
 }
 
