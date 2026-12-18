@@ -66,6 +66,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             || (!coordinator.preferencesStore.preferences.hasCompletedSetupAssistant && !anyShellInstalled)
         if needsFirstRunSetup {
             showSetupAssistantWindow()
+        } else if UpdateConsentPolicy.shouldShowOneTimeUpgradePrompt(
+            preferences: coordinator.preferencesStore.preferences,
+            isUpdaterConfigured: coordinator.updateController.availabilityInfo.isConfigured,
+            didOpenSetupAssistant: false
+        ) {
+            DispatchQueue.main.async { [weak self] in
+                self?.promptOneTimeUpdateConsent()
+            }
         }
     }
 
@@ -111,6 +119,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 forceOverwriteModified: true
             )
         }
+    }
+
+    private func promptOneTimeUpdateConsent() {
+        guard let coordinator else { return }
+        guard UpdateConsentPolicy.shouldShowOneTimeUpgradePrompt(
+            preferences: coordinator.preferencesStore.preferences,
+            isUpdaterConfigured: coordinator.updateController.availabilityInfo.isConfigured,
+            didOpenSetupAssistant: setupAssistantWindow != nil
+        ) else {
+            return
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Check for updates automatically?"
+        alert.informativeText = """
+        Caron can periodically check GitHub for new signed releases. Only the request for the release list (appcast.xml) is sent — no data about your Mac, terminal, or commands is ever shared.
+
+        You can always check manually from the menu bar ("Check for Updates…") or change this setting in Preferences → General.
+        """
+        let enableButton = alert.addButton(withTitle: "Check Automatically")
+        let keepOffButton = alert.addButton(withTitle: "Keep Off")
+        // Clear keyEquivalent on both buttons so neither choice is pre-selected.
+        enableButton.keyEquivalent = ""
+        keepOffButton.keyEquivalent = ""
+
+        let response = alert.runModal()
+        coordinator.preferencesStore.preferences.hasAnsweredUpdateConsent = true
+        coordinator.preferencesStore.preferences.automaticallyChecksForUpdates = (response == .alertFirstButtonReturn)
+        coordinator.applyPreferencesToManagers()
     }
 
     // MARK: - Menu Bar UI

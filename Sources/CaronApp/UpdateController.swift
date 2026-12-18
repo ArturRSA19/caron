@@ -11,13 +11,17 @@ import Sparkle
 ///   `allowedSystemProfileKeys = []`, `feedParameters = []`).
 /// - Local dev builds without a valid 32-byte Ed25519 `SUPublicEDKey` never start Sparkle,
 ///   avoiding network activity or misconfiguration popups.
+/// - Manual "Check for Updates…" always works when configured, even if automatic checks are OFF.
 @MainActor
 public final class UpdateController: NSObject, SPUUpdaterDelegate {
     public private(set) var availabilityInfo: UpdateAvailabilityInfo
     private var standardController: SPUStandardUpdaterController?
+    private let debugLoopbackFeedURL: String?
 
     public init(initialAutomaticallyChecks: Bool) {
-        self.availabilityInfo = Self.inspectBundleConfiguration()
+        let testFeed = Self.validatedDebugLoopbackFeedURL()
+        self.debugLoopbackFeedURL = testFeed
+        self.availabilityInfo = Self.inspectBundleConfiguration(debugLoopbackFeedURL: testFeed)
         super.init()
 
         guard availabilityInfo.isConfigured else {
@@ -50,6 +54,10 @@ public final class UpdateController: NSObject, SPUUpdaterDelegate {
         standardController?.updater.canCheckForUpdates ?? false
     }
 
+    public var lastUpdateCheckDate: Date? {
+        standardController?.updater.lastUpdateCheckDate
+    }
+
     public func checkForUpdates() {
         guard let controller = standardController else {
             NSApp.activate(ignoringOtherApps: true)
@@ -70,6 +78,14 @@ public final class UpdateController: NSObject, SPUUpdaterDelegate {
 
     // MARK: - SPUUpdaterDelegate (Strict Zero-Data Policy)
 
+    public func feedURLString(for updater: SPUUpdater) -> String? {
+        #if DEBUG
+        return debugLoopbackFeedURL
+        #else
+        return nil
+        #endif
+    }
+
     public func feedParameters(
         for updater: SPUUpdater,
         sendingSystemProfile sendingProfile: Bool
@@ -83,13 +99,35 @@ public final class UpdateController: NSObject, SPUUpdaterDelegate {
     }
 
     public func updaterShouldPromptForPermissionToCheck(forUpdates updater: SPUUpdater) -> Bool {
-        // Never show a surprise prompt on second launch; users opt in explicitly in Caron Preferences.
+        // Never show Sparkle's own second-launch dialog; Caron asks explicitly via its consent UI.
         false
     }
 
     // MARK: - Bundle Validation
 
-    private static func inspectBundleConfiguration(bundle: Bundle = .main) -> UpdateAvailabilityInfo {
+    /// Test-only loopback appcast override (`CARON_TEST_FEED_URL`). Compiled OUT of Release builds.
+    private static func validatedDebugLoopbackFeedURL() -> String? {
+        #if DEBUG
+        guard let raw = ProcessInfo.processInfo.environment["CARON_TEST_FEED_URL"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let url = URL(string: raw),
+              (url.scheme == "http" || url.scheme == "https"),
+              let host = url.host?.lowercased(),
+              (host == "127.0.0.1" || host == "localhost")
+        else {
+            return nil
+        }
+        return url.absoluteString
+        #else
+        return nil
+        #endif
+    }
+
+    private static func inspectBundleConfiguration(
+        bundle: Bundle = .main,
+        debugLoopbackFeedURL: String? = nil
+    ) -> UpdateAvailabilityInfo {
         guard bundle.bundleURL.pathExtension == "app" else {
             return UpdateAvailabilityInfo(
                 isConfigured: false,
@@ -98,14 +136,20 @@ public final class UpdateController: NSObject, SPUUpdaterDelegate {
             )
         }
 
-        let feedURLString = (bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard let parsedFeed = URL(string: feedURLString), parsedFeed.scheme == "https" else {
-            return UpdateAvailabilityInfo(
-                isConfigured: false,
-                feedURL: nil,
-                statusMessage: "No HTTPS appcast URL (SUFeedURL) configured in this build."
-            )
+        let effectiveFeedURL: URL
+        if let debugLoopbackFeedURL, let url = URL(string: debugLoopbackFeedURL) {
+            effectiveFeedURL = url
+        } else {
+            let feedURLString = (bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let parsedFeed = URL(string: feedURLString), parsedFeed.scheme == "https" else {
+                return UpdateAvailabilityInfo(
+                    isConfigured: false,
+                    feedURL: nil,
+                    statusMessage: "No HTTPS appcast URL (SUFeedURL) configured in this build."
+                )
+            }
+            effectiveFeedURL = parsedFeed
         }
 
         let publicKey = (bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String)?
@@ -113,14 +157,14 @@ public final class UpdateController: NSObject, SPUUpdaterDelegate {
         guard let keyData = Data(base64Encoded: publicKey), keyData.count == 32 else {
             return UpdateAvailabilityInfo(
                 isConfigured: false,
-                feedURL: parsedFeed.absoluteString,
+                feedURL: effectiveFeedURL.absoluteString,
                 statusMessage: "Local build without a Sparkle EdDSA public key (SUPublicEDKey). Official signed releases enable verified updates."
             )
         }
 
         return UpdateAvailabilityInfo(
             isConfigured: true,
-            feedURL: parsedFeed.absoluteString,
+            feedURL: effectiveFeedURL.absoluteString,
             statusMessage: ""
         )
     }

@@ -424,4 +424,86 @@ struct PreferencesAndThemesTests {
         #expect(!monitor.didReceiveSuggestion)
         #expect(!monitor.matchedGitCommand)
     }
+
+    @Test("UpdateConsentPolicy prompts existing 0.x users once, skips new users in Setup Assistant, and preserves 0.x preferences & custom themes on 1.0 upgrade")
+    @MainActor
+    func updateConsentAndZeroDotXUpgradePreservation() throws {
+        let tmp = try makeTempDir("caron-upgrade-1_0")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // Simulate a 0.5.0 preferences.json (no `hasAnsweredUpdateConsent` field) + custom JSON theme
+        let prefsURL = tmp.appendingPathComponent("preferences.json")
+        let legacy05JSON = """
+        {
+          "automaticallyChecksForUpdates": false,
+          "darkThemeID": "caron-aurora",
+          "disabledCommands": ["rm", "sudo"],
+          "enabledTerminals": ["com.apple.Terminal", "com.googlecode.iterm2", "com.microsoft.VSCode"],
+          "escKeyTimeoutCs": 2,
+          "hasCompletedSetupAssistant": true,
+          "isEnabled": true,
+          "lightThemeID": "caron-mist",
+          "manualThemeID": "my-custom-theme",
+          "themeMode": "manual",
+          "wrapAroundNavigation": false
+        }
+        """
+        try legacy05JSON.write(to: prefsURL, atomically: true, encoding: .utf8)
+
+        let themesDir = tmp.appendingPathComponent("Themes", isDirectory: true)
+        try FileManager.default.createDirectory(at: themesDir, withIntermediateDirectories: true)
+        var customTheme = ThemeManager.fallbackDarkTheme
+        customTheme.id = "my-custom-theme"
+        customTheme.name = "My Custom 0.5 Theme"
+        try JSONEncoder().encode(customTheme).write(to: themesDir.appendingPathComponent("my-custom-theme.json"))
+
+        // Load into 1.0 PreferencesStore & ThemeManager -> everything preserved intact
+        let store = PreferencesStore(fileURL: prefsURL)
+        #expect(store.preferences.themeMode == .manual)
+        #expect(store.preferences.manualThemeID == "my-custom-theme")
+        #expect(store.preferences.enabledTerminals.contains("com.microsoft.VSCode"))
+        #expect(store.preferences.disabledCommands == ["rm", "sudo"])
+        #expect(store.preferences.escKeyTimeoutCs == 2)
+        #expect(store.preferences.wrapAroundNavigation == false)
+        #expect(store.preferences.hasCompletedSetupAssistant == true)
+        #expect(store.preferences.automaticallyChecksForUpdates == false)
+        #expect(store.preferences.hasAnsweredUpdateConsent == false)
+
+        let themeManager = ThemeManager(userThemesDirectory: themesDir)
+        #expect(themeManager.theme(withID: "my-custom-theme")?.name == "My Custom 0.5 Theme")
+
+        // Existing 0.x user upgrading to configured 1.0 -> prompt once!
+        #expect(UpdateConsentPolicy.shouldShowOneTimeUpgradePrompt(
+            preferences: store.preferences,
+            isUpdaterConfigured: true,
+            didOpenSetupAssistant: false
+        ) == true)
+
+        // Never prompt in unconfigured dev builds or when Setup Assistant is open
+        #expect(UpdateConsentPolicy.shouldShowOneTimeUpgradePrompt(
+            preferences: store.preferences,
+            isUpdaterConfigured: false,
+            didOpenSetupAssistant: false
+        ) == false)
+        #expect(UpdateConsentPolicy.shouldShowOneTimeUpgradePrompt(
+            preferences: store.preferences,
+            isUpdaterConfigured: true,
+            didOpenSetupAssistant: true
+        ) == false)
+
+        // Once answered (even "Keep Off"), never prompt again
+        store.preferences.hasAnsweredUpdateConsent = true
+        store.preferences.automaticallyChecksForUpdates = false
+        #expect(UpdateConsentPolicy.shouldShowOneTimeUpgradePrompt(
+            preferences: store.preferences,
+            isUpdaterConfigured: true,
+            didOpenSetupAssistant: false
+        ) == false)
+
+        // Persists across reload
+        let reloaded = PreferencesStore(fileURL: prefsURL)
+        #expect(reloaded.preferences.hasAnsweredUpdateConsent == true)
+        #expect(reloaded.preferences.automaticallyChecksForUpdates == false)
+        #expect(reloaded.preferences.manualThemeID == "my-custom-theme")
+    }
 }

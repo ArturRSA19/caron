@@ -235,6 +235,7 @@ private struct GeneralTabView: View {
             Section("Updates (Optional)") {
                 Toggle("Automatically check for updates (Sparkle)", isOn: $preferencesStore.preferences.automaticallyChecksForUpdates)
                     .onChange(of: preferencesStore.preferences.automaticallyChecksForUpdates) { _, _ in
+                        preferencesStore.preferences.hasAnsweredUpdateConsent = true
                         onPreferencesChanged()
                     }
 

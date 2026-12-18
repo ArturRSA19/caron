@@ -146,6 +146,9 @@ public struct SetupAssistantView: View {
     @State private var vscodeReport: VSCodeConfigReport = VSCodeConfigInspector.inspect()
     @State private var copiedVSCodeSettings: Bool = false
 
+    // Step 5: Updates consent (nil = no option pre-selected)
+    @State private var updateConsentSelection: Bool? = nil
+
     private let timer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
     private let appDidBecomeActive = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
 
@@ -787,6 +790,57 @@ public struct SetupAssistantView: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.45)))
 
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Check for updates automatically?")
+                    .font(.subheadline.weight(.semibold))
+
+                Text("Caron fetches only the signed release list (appcast.xml) from GitHub. No data about your Mac, terminal, or commands is ever sent. You can always check manually from the menu bar or change this in Preferences → General.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 10) {
+                    Button {
+                        updateConsentSelection = true
+                        preferencesStore.preferences.automaticallyChecksForUpdates = true
+                        preferencesStore.preferences.hasAnsweredUpdateConsent = true
+                        onPreferencesChanged()
+                    } label: {
+                        Label(
+                            "Check Automatically",
+                            systemImage: updateConsentSelection == true ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(updateConsentSelection == true ? .accentColor : nil)
+
+                    Button {
+                        updateConsentSelection = false
+                        preferencesStore.preferences.automaticallyChecksForUpdates = false
+                        preferencesStore.preferences.hasAnsweredUpdateConsent = true
+                        onPreferencesChanged()
+                    } label: {
+                        Label(
+                            "Keep Off (Manual Only)",
+                            systemImage: updateConsentSelection == false ? "checkmark.circle.fill" : "hand.raised"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(updateConsentSelection == false ? .accentColor : nil)
+                }
+
+                if let choice = updateConsentSelection {
+                    Text(choice
+                         ? "Automatic checks enabled. Caron will notify you when a signed update is available."
+                         : "Automatic checks kept off. You can still use \"Check for Updates…\" in the menu bar anytime.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.45)))
+
             VStack(alignment: .leading, spacing: 6) {
                 Text("Keyboard Controls")
                     .font(.subheadline.weight(.semibold))
@@ -842,6 +896,7 @@ public struct SetupAssistantView: View {
             if currentStep == .startup {
                 Button("Finish") {
                     preferencesStore.preferences.hasCompletedSetupAssistant = true
+                    preferencesStore.preferences.hasAnsweredUpdateConsent = true
                     onPreferencesChanged()
                     onFinish()
                 }
@@ -933,6 +988,11 @@ public struct SetupAssistantView: View {
         vscodeInstalled = (NSWorkspace.shared.urlForApplication(withBundleIdentifier: CursorLocator.vscodeBundleID) != nil)
             || FileManager.default.fileExists(atPath: "/Applications/Visual Studio Code.app")
         vscodeReport = VSCodeConfigInspector.inspect()
+        if preferencesStore.preferences.hasAnsweredUpdateConsent {
+            updateConsentSelection = preferencesStore.preferences.automaticallyChecksForUpdates
+        } else {
+            updateConsentSelection = nil
+        }
         pollLiveStates()
     }
 
