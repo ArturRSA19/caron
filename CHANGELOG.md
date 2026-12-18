@@ -7,7 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.5.0] — Unreleased (Draft)
+## [1.0.0] — Released
+
+### Added
+- **End-to-End Signed Auto-Updates (Sparkle 2.11, EdDSA):**
+  - `Scripts/sparkle-setup-keys.sh`: guided one-time helper that generates the Ed25519 key pair via Sparkle's `generate_keys` (storing the private key only in the macOS login Keychain), writes the public key to versioned `packaging/sparkle/public-ed-key.txt`, refuses to overwrite an existing key without confirmation, and prints private-key backup instructions.
+  - `Scripts/bundle-app.sh` automatically reads `packaging/sparkle/public-ed-key.txt` (with `CARON_SPARKLE_PUBLIC_KEY` override) and validates the 32-byte Ed25519 public key before embedding `SUPublicEDKey` in `Info.plist`.
+  - **Fail-closed release packaging (`Scripts/release.sh`):** refuses to ship a release build if no public key is present or if signing with Sparkle's `generate_appcast` fails (requiring explicit `--allow-unsigned-updates` for local test builds). Generates a complete `dist/appcast.xml` ready to attach alongside `Caron-1.0.0.zip` and `.sha256` on GitHub Releases.
+  - **Explicit user consent (OFF by default):** Added a two-button choice (*Check Automatically* vs. *Keep Off (Manual Only)*, **neither pre-selected**) to Step 5 of the Setup Assistant explaining that only the release list is fetched from GitHub with zero Mac data. Existing `0.x` users who already completed setup see a simple one-time alert on first launch of `1.0.0`. **Check for Updates…** in the menu bar always works on demand.
+  - **Offline end-to-end Sparkle test (`Scripts/test-sparkle-update.sh` & [docs/update-testing.md](docs/update-testing.md)):** Verifies real `0.9.9 → 1.0.0` in-place updates over `127.0.0.1` using ephemeral keys outside the repo and Keychain, and confirms Sparkle rejects both tampered archives and archives signed with a different key.
+- **`caron doctor` Updates Diagnostics:**
+  - Added an **Updates** section (`configured`, automatic checks on/off, feed URL, and last check time from `SULastCheckTime`) to `caron doctor`, `caron doctor --json`, and **Copy Diagnostics**, without ever exposing the public key or unrelated URLs.
+- **Seamless `0.x → 1.0.0` Upgrades:**
+  - Preserves all user preferences, custom themes, and shell configurations when installing `1.0.0` over `0.4.0`/`0.5.0`; registered `0.5.0` managed shell script hashes so unmodified `init.{zsh,bash,fish}` files auto-update cleanly to `1.0.0` on launch.
+
+### Fixed
+- **VS Code fast-typing reliability (`bc4eb13`):** Improved terminal focus warm-up so rapid keystrokes in VS Code's integrated terminal do not miss early suggestions.
+- **Preferences → Themes preview layout (`74a62ae`):** Prevented the live overlay preview in the Themes tab from clipping at narrower window widths.
+- **Swift 6.1 CI & test isolation (`f986ef7`, `9599978`, `f1a5d17`, `158b959`):** Renamed `@main` entrypoints (`CaronCLI.swift`, `CaronAppMain.swift`, `CaronBench.swift`), serialized PTY test suites, fixed file descriptor reuse across tests, and tuned frozen-daemon timeout thresholds for slower CI runners.
+- **Cleaner documentation (`a56a251`):** Streamlined `README.md` and `README.pt-BR.md` for end users and moved architecture, build, and CLI reference material into [docs/TECHNICAL.md](docs/TECHNICAL.md) and [docs/TECHNICAL.pt-BR.md](docs/TECHNICAL.pt-BR.md).
+
+---
+
+## [0.5.0] — Released
 
 ### Added
 - **5-Step First-Run Setup Assistant (`SetupAssistantView`):**

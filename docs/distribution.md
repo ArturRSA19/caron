@@ -6,15 +6,19 @@ This document explains how to build signed releases of Caron, configure optional
 
 ---
 
-## 1. Quick Release Build (With or Without Developer ID)
+## 1. Quick Release Build (Fail-Closed Sparkle Signing)
+
+Once you have generated your Sparkle EdDSA key pair once with `Scripts/sparkle-setup-keys.sh` (see Section 3 below):
 
 ```bash
-# Build native release zip + SHA-256 into ./dist/
-Scripts/release.sh --version 0.4.0
+# Build Universal Binary (Apple Silicon + Intel) + SHA-256 + EdDSA-signed appcast.xml into ./dist/
+Scripts/release.sh --version 1.0.0 --universal
 
-# Build Universal Binary (Apple Silicon + Intel)
-Scripts/release.sh --version 0.4.0 --universal
+# Build native architecture only
+Scripts/release.sh --version 1.0.0
 ```
+
+> **Fail-closed safety:** `Scripts/release.sh` **refuses to succeed** if `packaging/sparkle/public-ed-key.txt` (or `CARON_SPARKLE_PUBLIC_KEY`) is missing, or if Sparkle's `generate_appcast` cannot sign the archive with the matching private key in your macOS Keychain. This guarantees a `1.0+` release can never ship accidentally without working signed auto-updates. For non-production local test builds only, pass `--allow-unsigned-updates` (and `--allow-adhoc` if needed).
 
 `Scripts/release.sh` automatically selects a signing certificate in this order:
 1. `CARON_SIGN_IDENTITY` (if explicitly set in the environment)
@@ -25,7 +29,9 @@ Scripts/release.sh --version 0.4.0 --universal
 Outputs in `dist/` (gitignored):
 - `dist/Caron-<version>.zip`
 - `dist/Caron-<version>.zip.sha256`
-- `dist/appcast.xml` (if `CARON_SPARKLE_SIGN=1`) or `dist/appcast.xml.template`
+- `dist/appcast.xml` *(generated & signed via Sparkle's `generate_appcast`, ready to attach to the GitHub Release)*
+
+Attach **all three files** (`Caron-<version>.zip`, `Caron-<version>.zip.sha256`, and `appcast.xml`) to the GitHub Release `v<version>`.
 
 ---
 
@@ -53,25 +59,28 @@ An `"Apple Development"` certificate works for your own Mac, but macOS Gatekeepe
 
 ```bash
 CARON_NOTARY_PROFILE="caron-notary" \
-CARON_SPARKLE_PUBLIC_KEY="<your-base64-ed25519-public-key>" \
-CARON_SPARKLE_SIGN=1 \
-Scripts/release.sh --version 0.4.0 --universal
+Scripts/release.sh --version 1.0.0 --universal
 ```
 
 The script automatically:
-1. Embeds `Sparkle.framework` into `Caron.app/Contents/Frameworks/` and fixes `@executable_path/../Frameworks` rpath.
-2. Signs Sparkle's nested binaries (`Installer.xpc`, `Downloader.xpc`, `Autoupdate`, `Updater.app`, `Sparkle.framework`), `caron` CLI, and `Caron.app` inside-out with hardened runtime (`--options runtime --timestamp`).
-3. Submits `Caron-<version>.zip` to `xcrun notarytool submit --wait`.
-4. Staples the ticket (`xcrun stapler staple Caron.app`) and re-zips `dist/Caron-<version>.zip`.
-5. Computes `dist/Caron-<version>.zip.sha256` and signs `dist/appcast.xml` with EdDSA.
+1. Reads `packaging/sparkle/public-ed-key.txt` (or `CARON_SPARKLE_PUBLIC_KEY`), validates the 32-byte Ed25519 public key, and embeds `SUPublicEDKey` in `Info.plist`.
+2. Embeds `Sparkle.framework` into `Caron.app/Contents/Frameworks/` and fixes `@executable_path/../Frameworks` rpath.
+3. Signs Sparkle's nested binaries (`Installer.xpc`, `Downloader.xpc`, `Autoupdate`, `Updater.app`, `Sparkle.framework`), `caron` CLI, and `Caron.app` inside-out with hardened runtime (`--options runtime --timestamp`).
+4. Submits `Caron-<version>.zip` to `xcrun notarytool submit --wait`.
+5. Staples the ticket (`xcrun stapler staple Caron.app`) and re-zips `dist/Caron-<version>.zip`.
+6. Computes `dist/Caron-<version>.zip.sha256` and runs Sparkle's `generate_appcast` over a local releases staging directory to emit the signed `dist/appcast.xml`.
 
-### Distributing Without a Developer ID Certificate
+### Distributing Without a Developer ID Certificate & Certificate Renewal
 
-If you do not yet have a Developer ID Application certificate, `Scripts/release.sh` still builds and packages `dist/Caron-<version>.zip` + `.sha256` using your `"Apple Development"` certificate.
+If you do not yet have a Developer ID Application certificate, `Scripts/release.sh` still builds and packages `dist/Caron-<version>.zip`, `.sha256`, and signed `dist/appcast.xml` using your `"Apple Development"` certificate.
 
 Users opening an unnotarized build for the first time will need to:
 1. Verify the checksum: `shasum -a 256 -c Caron-<version>.zip.sha256`
 2. **Right-click** `/Applications/Caron.app` → **Open** → **Open** (or allow it in **System Settings → Privacy & Security → Open Anyway**).
+
+**Accessibility permission across updates & 1-year certificate renewal:**
+- When a Sparkle update is signed with the **same** signing identity (`Team ID` / Designated Requirement), macOS preserves Accessibility permission seamlessly when Sparkle replaces `Caron.app` in place and relaunches it.
+- An `"Apple Development"` certificate expires after **1 year**. If you renew with the **same Apple Team ID and certificate type**, macOS's Designated Requirement usually keeps Accessibility intact; if you switch Team IDs or migrate from `"Apple Development"` to `"Developer ID Application"`, macOS treats the app as a new code identity and Caron's built-in stale-permission detector guides the user to remove (`−`) and re-add (`+`) Caron in Accessibility once. See [docs/update-testing.md](update-testing.md) for full details.
 
 ---
 
@@ -81,37 +90,48 @@ Caron uses Sparkle 2's **EdDSA (Ed25519)** signatures so the app cryptographical
 
 ### Generating & Storing Your Key Pair (One-Time)
 
-Sparkle's official tools are already downloaded by SwiftPM into `.build/artifacts/sparkle/Sparkle/bin/` after running `swift build`:
+Run the guided setup helper once on your maintainer Mac (with unlocked login Keychain):
 
 ```bash
-# Generates an Ed25519 key pair and stores the PRIVATE key securely in your macOS login Keychain
-.build/artifacts/sparkle/Sparkle/bin/generate_keys
+Scripts/sparkle-setup-keys.sh
 ```
 
-- **Public key (`SUPublicEDKey`):** Safe to embed in `Info.plist` via `CARON_SPARKLE_PUBLIC_KEY="..."` when running `Scripts/release.sh` (or `Scripts/bundle-app.sh`). Retrieve it anytime with:
-  ```bash
-  .build/artifacts/sparkle/Sparkle/bin/generate_keys -p
-  ```
-- **Private key:** Stays in your macOS Keychain under account `ed25519` (service `https://sparkle-project.org`). **Back it up securely** (e.g., encrypted password manager) using:
-  ```bash
-  .build/artifacts/sparkle/Sparkle/bin/generate_keys -x ~/Desktop/caron-sparkle-private-key.txt
-  # Move ~/Desktop/caron-sparkle-private-key.txt into your password manager, then shred/delete the file!
-  ```
-- **NEVER commit the private key** to git or paste it into CI logs.
+What it does:
+1. Checks whether `packaging/sparkle/public-ed-key.txt` or a Keychain key already exists and refuses to overwrite without explicit confirmation.
+2. Invokes Sparkle's official `generate_keys` (stored in `.build/artifacts/sparkle/Sparkle/bin/`) which creates the Ed25519 pair and stores the **private key only in your macOS login Keychain** (service `https://sparkle-project.org`, account `ed25519`).
+3. Validates the 32-byte public key and writes **only the public key** to `packaging/sparkle/public-ed-key.txt` (safe to commit so every local build and release embeds `SUPublicEDKey` automatically).
+4. Prints the exact private-key backup commands:
+   ```bash
+   .build/artifacts/sparkle/Sparkle/bin/generate_keys -x /tmp/caron-sparkle-private-key.txt
+   # Store the contents in your encrypted password manager (1Password / Bitwarden / Apple Passwords), then remove the temp file:
+   rm -P /tmp/caron-sparkle-private-key.txt
+   ```
+- **NEVER commit the private key** to git or paste it into CI logs. If you ever lose the private key, existing installs cannot verify future updates until users reinstall manually.
 
-### Signing an Appcast Manually (Alternative to `CARON_SPARKLE_SIGN=1`)
+### How `appcast.xml` Is Generated
 
-```bash
-.build/artifacts/sparkle/Sparkle/bin/sign_update dist/Caron-0.4.0.zip
-```
+`Scripts/release.sh` automatically stages `dist/Caron-<version>.zip` into a temporary directory and runs Sparkle's official `generate_appcast` with:
+- `--download-url-prefix https://github.com/ArturRSA19/caron/releases/download/v<version>/`
+- `--full-release-notes-url https://github.com/ArturRSA19/caron/releases/tag/v<version>`
+- `--link https://github.com/ArturRSA19/caron`
 
-Paste the printed `sparkle:edSignature="..."` into `dist/appcast.xml.template`, rename it to `appcast.xml`, and attach `appcast.xml` alongside `Caron-0.4.0.zip` and `Caron-0.4.0.zip.sha256` on the GitHub Release!
+This produces `dist/appcast.xml` containing the EdDSA signature (`sparkle:edSignature`), exact byte length, `sparkle:minimumSystemVersion` (`14.0`), `sparkle:version` (`CFBundleVersion`), and GitHub Release notes link.
 
-Because Caron's default `SUFeedURL` is:
+Because Caron's embedded `SUFeedURL` is:
 ```
 https://github.com/ArturRSA19/caron/releases/latest/download/appcast.xml
 ```
-attaching `appcast.xml` directly to each GitHub Release requires **zero extra web hosting**.
+attaching `appcast.xml` alongside `Caron-<version>.zip` and `Caron-<version>.zip.sha256` on each GitHub Release requires **zero extra web hosting**.
+
+### End-to-End Local Update Verification (Offline)
+
+Before publishing, you can verify Sparkle's real download, signature validation, tampering rejection, and in-place replacement offline over `127.0.0.1` using temporary keys:
+
+```bash
+Scripts/test-sparkle-update.sh --automated
+```
+
+See [docs/update-testing.md](update-testing.md) for both automated and interactive GUI test workflows.
 
 ---
 

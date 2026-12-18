@@ -8,9 +8,9 @@ Este documento explica como o Caron funciona por dentro: detalhes de shells e te
 
 ## Recursos
 
-- **Assistente de Primeira Execução (5 passos):** Guia novos usuários sem precisar abrir o terminal para configurar — Acessibilidade (com detecção de permissão desatualizada após trocar de build), seleção e prévia de shells com backup (Zsh, Bash, Fish), Terminais e aviso somente-leitura do VS Code, teste ao vivo com `git ` e opção **Abrir ao iniciar sessão** (`SMAppService`, desligada por padrão). Pode ser reaberto a qualquer momento pelo menu (**Setup Assistant…**).
+- **Assistente de Primeira Execução (5 passos):** Guia novos usuários sem precisar abrir o terminal para configurar — Acessibilidade (com detecção de permissão desatualizada após trocar de build), seleção e prévia de shells com backup (Zsh, Bash, Fish), Terminais e aviso somente-leitura do VS Code, teste ao vivo com `git `, opção **Abrir ao iniciar sessão** (`SMAppService`, desligada por padrão) e escolha explícita de atualizações automáticas (dois botões neutros, sem opção pré-selecionada). Pode ser reaberto a qualquer momento pelo menu (**Setup Assistant…**).
 - **Scripts de shell sempre atualizados (com proteção contra edições):** Ao abrir, o Caron mantém `~/.config/caron/init.{zsh,bash,fish}` sincronizados com a versão do app (sem nunca alterar `~/.zshrc`/`~/.bashrc`/`config.fish`) e usa hash SHA-256 para nunca sobrescrever arquivos editados à mão sem perguntar.
-- **Diagnóstico integrado (`caron doctor`):** Execute `caron doctor` (ou `caron doctor --json`, ou clique em **Copy Diagnostics** em **Preferences → General**) para um diagnóstico completo com `✓`/`✗`, dicas de correção e sem dados pessoais (troca o caminho da home por `~`).
+- **Diagnóstico integrado (`caron doctor`):** Execute `caron doctor` (ou `caron doctor --json`, ou clique em **Copy Diagnostics** em **Preferences → General**) para um diagnóstico completo com `✓`/`✗`, dicas de correção e sem dados pessoais (troca o caminho da home por `~`) — incluindo versões, assinatura, Acessibilidade, ping no socket, shells, terminal ativo, conflito do VS Code e status de atualizações (**Updates**, sem nunca expor a chave pública nem URLs extras).
 - **Visual nativo do macOS:** `NSPanel` `.floating` sem borda e não ativante (nunca rouba o foco do terminal) com blur nativo (`NSVisualEffectView`), cantos arredondados e troca automática entre modo claro e escuro do macOS com 4 temas originais em JSON (`Caron Mist`, `Caron Slate`, `Caron Ink`, `Caron Aurora`).
 - **Janela de Preferências em SwiftUI (`⌘,`):** Editor ao vivo de cores, fonte, raio, largura, altura de linha, opacidade e blur com pré-visualização interativa do overlay real; duplicação/reset de temas JSON personalizados; atalhos e ajuste de `CARON_KEYTIMEOUT`; terminais habilitados; e ativar/desativar por comando nos 716 comandos disponíveis.
 - **Integração Multi-Shell (Zsh, Bash ≥ 4.3, Fish 3.6+ / 4.x):**
@@ -27,7 +27,7 @@ Este documento explica como o Caron funciona por dentro: detalhes de shells e te
 - **Escaping por shell (`ShellEscaper`):** Escapa espaços, aspas, `$`, `` ` ``, `(`, `)`, `&`, `;`, `*`, `?`, `~` no meio de nomes e preserva Unicode (acentos, CJK, emojis) usando regras POSIX para Zsh/Bash e regras nativas do Fish (`\'`/`\\` em aspas simples e `` ` ``/`!` literais em aspas duplas).
 - **Ícones e tags do Finder:** Usa `NSWorkspace.shared.icon(forFile:)` em resolução Retina (preservando ícones e cores personalizados das pastas no Finder com atualização automática por `mtime`), além de exibir as tags coloridas do Finder e SF Symbols para subcomandos, flags, branches, remotes e scripts.
 - **Terminais suportados e experimentais:** `Terminal.app` e `iTerm2` (suportados via Accessibility API exata), além de suporte experimental opt-in para `Ghostty`, `WezTerm` e terminal integrado do `VS Code` (leitura ao vivo do `.xterm-helper-textarea`, `AXManualAccessibility` dinâmico e detecção de conflitos no `settings.json`).
-- **Atualizações automáticas opcionais (Sparkle com EdDSA):** Desligadas por padrão (**Preferências → General → Updates (Optional)**). Verifica a assinatura EdDSA de cada atualização e não envia telemetria nem perfil de sistema.
+- **Atualizações automáticas assinadas (Sparkle 2.11, EdDSA):** Desligadas por padrão até escolha explícita no Passo 5 do Assistente (ou aviso único na primeira abertura da `1.0.0` para usuários da `0.x`) ou em **Preferências → General → Updates (Optional)**. Verifica cada arquivo com a chave pública Ed25519 embutida (`packaging/sparkle/public-ed-key.txt` → `SUPublicEDKey`), atualiza no mesmo local preservando a permissão de Acessibilidade (mantendo o mesmo certificado de assinatura) e nunca envia telemetria ou perfil de sistema. O item **Check for Updates…** da barra de menus funciona sempre sob demanda. Veja [docs/distribution.md](distribution.md) e [docs/update-testing.md](update-testing.md).
 
 ---
 
@@ -145,11 +145,14 @@ Scripts/bundle-app.sh
 # Iniciar o app na barra de menus
 open build/Caron.app
 
-# Gerar pacote de release + SHA-256 (+ notarização Developer ID e appcast Sparkle opcionais)
-Scripts/release.sh --version 0.5.0 --universal
+# Gerar pacote de release assinado + SHA-256 + appcast.xml EdDSA (falha se a chave Sparkle não existir)
+Scripts/release.sh --version 1.0.0 --universal
+
+# Build apenas de teste local sem assinatura Sparkle
+Scripts/release.sh --version 1.0.0 --allow-unsigned-updates --allow-adhoc
 ```
 
-Para configurar assinatura **Developer ID Application**, notarização com `notarytool` e geração/guarda das chaves EdDSA do Sparkle, consulte [docs/distribution.md](distribution.md) e o [CHANGELOG.md](../CHANGELOG.md).
+Para configurar as chaves EdDSA do Sparkle (`Scripts/sparkle-setup-keys.sh`), assinatura **Developer ID Application**, notarização com `notarytool` e o teste local ponta a ponta (`Scripts/test-sparkle-update.sh`), consulte [docs/distribution.md](distribution.md), [docs/update-testing.md](update-testing.md) e o [CHANGELOG.md](../CHANGELOG.md).
 
 ---
 

@@ -8,9 +8,9 @@ This document covers how Caron works under the hood: shell and terminal internal
 
 ## Features
 
-- **5-Step First-Run Setup Assistant:** Walks new users through Accessibility permission (including stale-signature detection after rebuilds), shell hook selection & preview with backups (Zsh, Bash, Fish), Terminal/VS Code setup (read-only settings notice), live `git ` verification, and optional Launch at Login (`SMAppService`, off by default) — re-openable anytime from the menu bar (**Setup Assistant…**).
+- **5-Step First-Run Setup Assistant:** Walks new users through Accessibility permission (including stale-signature detection after rebuilds), shell hook selection & preview with backups (Zsh, Bash, Fish), Terminal/VS Code setup (read-only settings notice), live `git ` verification, optional Launch at Login (`SMAppService`, off by default), and explicit automatic-update consent (two neutral buttons, neither pre-selected) — re-openable anytime from the menu bar (**Setup Assistant…**).
 - **Self-Updating Shell Scripts (With Edit Protection):** On launch, Caron keeps `~/.config/caron/init.{zsh,bash,fish}` in sync with the app bundle (never modifying `~/.zshrc`/`~/.bashrc`/`config.fish`) and uses SHA-256 hashing so manually edited scripts are never overwritten without asking.
-- **Built-In Diagnostics (`caron doctor`):** Run `caron doctor` (or `caron doctor --json`, or click **Copy Diagnostics** in **Preferences → General**) for a privacy-scrubbed health check with `✓`/`✗` indicators and fix hints.
+- **Built-In Diagnostics (`caron doctor`):** Run `caron doctor` (or `caron doctor --json`, or click **Copy Diagnostics** in **Preferences → General**) for a privacy-scrubbed health check with `✓`/`✗` indicators and fix hints — including app/CLI versions, signature, Accessibility, socket ping, shells, active terminal, VS Code conflict detection, and Sparkle Updates status (never exposing the public key or unrelated URLs).
 - **Native macOS UI:** Borderless, non-activating `.floating` `NSPanel` with `NSVisualEffectView` blur, rounded corners, and automatic macOS Light/Dark theme switching across 4 original JSON themes (`Caron Mist`, `Caron Slate`, `Caron Ink`, `Caron Aurora`).
 - **SwiftUI Preferences Window (`⌘,`):** Live theme color, font, radius, width, opacity, and blur editor paired with an interactive live preview of the real overlay; custom JSON theme duplication/reset; shortcuts & `CARON_KEYTIMEOUT` settings; per-terminal toggles; and per-command enable/disable across all 716 specs.
 - **Multi-Shell Integration (Zsh, Bash ≥ 4.3, Fish 3.6+ / 4.x):**
@@ -27,7 +27,7 @@ This document covers how Caron works under the hood: shell and terminal internal
 - **Shell-Aware Escaping (`ShellEscaper`):** Escapes spaces, quotes, `$`, `` ` ``, `(`, `)`, `&`, `;`, `*`, `?`, mid-word `~`, and preserves Unicode cleanly using POSIX rules for Zsh/Bash and native Fish quoting/escaping rules for Fish (`\'`/`\\` in single quotes, literal `` ` ``/`!` in double quotes).
 - **Finder Icons & Color Tags:** Displays HiDPI `NSWorkspace.shared.icon(forFile:)` icons (preserving custom macOS folder colors/icons with `mtime`-aware refresh) and Finder color tags alongside SF Symbols for subcommands, options, branches, remotes, and scripts.
 - **Supported & Experimental Terminals:** `Terminal.app` and `iTerm2` (supported via exact Accessibility caret bounds), plus opt-in experimental support for `Ghostty`, `WezTerm`, and `Visual Studio Code` integrated terminal (live `.xterm-helper-textarea` tracking, dynamic `AXManualAccessibility`, and built-in VS Code settings conflict detection).
-- **Optional Auto-Updates (Sparkle, EdDSA):** Disabled by default (`Preferences → General → Updates (Optional)`). Verifies every update with EdDSA and sends zero telemetry or system profile data.
+- **Optional Signed Auto-Updates (Sparkle 2.11, EdDSA):** Disabled by default until explicitly chosen in Setup Assistant Step 5 (or a one-time upgrade alert for `0.x` users) or in **Preferences → General → Updates (Optional)**. Verifies every archive against the bundled Ed25519 public key (`packaging/sparkle/public-ed-key.txt` → `SUPublicEDKey`), installs in place while preserving Accessibility permission (when signed with the same certificate), and sends zero telemetry or system profile data. **Check for Updates…** in the menu bar always works on demand. See [docs/distribution.md](distribution.md) and [docs/update-testing.md](update-testing.md).
 
 ---
 
@@ -145,11 +145,14 @@ Scripts/bundle-app.sh
 # Launch menu bar app
 open build/Caron.app
 
-# Build a distributable release archive + SHA-256 (+ optional Developer ID notarization & Sparkle appcast)
-Scripts/release.sh --version 0.5.0 --universal
+# Build a signed release archive + SHA-256 + EdDSA-signed appcast.xml (fails closed if Sparkle key is missing)
+Scripts/release.sh --version 1.0.0 --universal
+
+# Local-only test build without Sparkle signing
+Scripts/release.sh --version 1.0.0 --allow-unsigned-updates --allow-adhoc
 ```
 
-For Developer ID signing, `notarytool` notarization, and Sparkle EdDSA key setup, see [docs/distribution.md](distribution.md) and [CHANGELOG.md](../CHANGELOG.md).
+For Sparkle EdDSA key setup (`Scripts/sparkle-setup-keys.sh`), Developer ID signing, `notarytool` notarization, and offline update testing (`Scripts/test-sparkle-update.sh`), see [docs/distribution.md](distribution.md), [docs/update-testing.md](update-testing.md), and [CHANGELOG.md](../CHANGELOG.md).
 
 ---
 

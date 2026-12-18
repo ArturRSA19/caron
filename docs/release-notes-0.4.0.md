@@ -1,4 +1,4 @@
-# Caron v0.4.0 (Release Notes Draft)
+# Caron v0.4.0
 
 > Native visual IDE-style autocomplete for macOS terminals — open source (MIT), local-first, zero telemetry.
 

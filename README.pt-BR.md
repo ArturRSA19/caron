@@ -30,6 +30,8 @@ curl -fsSL https://raw.githubusercontent.com/ArturRSA19/caron/main/install.sh | 
 
 **Opção 2: download.** Baixe o `Caron-x.y.z.zip` da [versão mais recente](https://github.com/ArturRSA19/caron/releases/latest), descompacte e arraste o **Caron.app** para a pasta **Aplicativos**.
 
+O Caron se atualiza sozinho se você permitir durante a configuração (ou quando quiser em **Preferências → General**).
+
 ### Primeira abertura
 
 1. Abra o **Caron** pela pasta Aplicativos.

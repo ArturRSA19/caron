@@ -10,16 +10,16 @@ Nothing here has been published yet.
 2. Copy `Casks/caron.rb` into that repository at `Casks/caron.rb`.
 3. Update `version` and `sha256` in `Casks/caron.rb` using the checksum emitted by `Scripts/release.sh`
    (inside `dist/Caron-<version>.zip.sha256`).
-4. Push `homebrew-caron` to GitHub after the corresponding GitHub Release (`v0.4.0`) is published.
+4. Push `homebrew-caron` to GitHub after the corresponding GitHub Release (`v1.0.0`) is published.
 
 ## Updating on Each Release
 
 ```bash
-# 1. Build release zip & SHA-256 locally in the caron repo
-Scripts/release.sh --version 0.4.0 --universal
+# 1. Build signed release zip, SHA-256 & appcast.xml locally in the caron repo
+Scripts/release.sh --version 1.0.0 --universal
 
-# 2. Copy the SHA-256 from dist/Caron-0.4.0.zip.sha256 into Casks/caron.rb
-cat dist/Caron-0.4.0.zip.sha256
+# 2. Copy the SHA-256 from dist/Caron-1.0.0.zip.sha256 into Casks/caron.rb
+cat dist/Caron-1.0.0.zip.sha256
 
 # 3. Validate the cask formula locally before pushing to homebrew-caron
 brew audit --cask --strict Casks/caron.rb
