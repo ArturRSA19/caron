@@ -29,13 +29,15 @@ Caron is a lightweight macOS menu bar application written in Swift 6 that render
 - **Smart Ranking & Ordering:** Everyday `git` subcommands (`status`, `commit`, `push`, `pull`, `checkout`, `add`, ...) surface at the top for `git `; folders and files sort alphabetically (folders first) when nothing is typed yet; command names match by prefix only; plus prefix + fuzzy + local frecency ranking.
 - **Shell-Aware Escaping (`ShellEscaper`):** Escapes spaces, quotes, `$`, `` ` ``, `(`, `)`, `&`, `;`, `*`, `?`, mid-word `~`, and preserves Unicode cleanly using POSIX rules for Zsh/Bash and native Fish quoting/escaping rules for Fish (`\'`/`\\` in single quotes, literal `` ` ``/`!` in double quotes).
 - **Finder Icons & Color Tags:** Displays HiDPI `NSWorkspace.shared.icon(forFile:)` icons (preserving custom macOS folder colors/icons with `mtime`-aware refresh) and Finder color tags alongside SF Symbols for subcommands, options, branches, remotes, and scripts.
-- **Supported & Experimental Terminals:** `Terminal.app` and `iTerm2` (supported via exact Accessibility caret bounds), plus opt-in experimental support for `Ghostty`, `WezTerm`, and `Visual Studio Code` integrated terminal.
+- **Supported & Experimental Terminals:** `Terminal.app` and `iTerm2` (supported via exact Accessibility caret bounds), plus opt-in experimental support for `Ghostty`, `WezTerm`, and `Visual Studio Code` integrated terminal (live `.xterm-helper-textarea` tracking, dynamic `AXManualAccessibility`, and built-in VS Code settings conflict detection).
+- **Optional Auto-Updates (Sparkle, EdDSA):** Disabled by default (`Preferences → General → Updates (Optional)`). Verifies every update with EdDSA and sends zero telemetry or system profile data.
 
 ---
 
 ## Privacy Guarantees
 
-- **100% Local:** Caron makes zero outbound network requests. Spec generators attempting to invoke network commands (`curl`, `wget`, `ssh`, etc.) are blocked inside `GeneratorRunner`.
+- **Local-First, Zero Telemetry:** Everything runs locally on your Mac. Spec generators attempting to invoke network commands (`curl`, `wget`, `ssh`, etc.) are blocked inside `GeneratorRunner`.
+- **Single Optional Network Exception (Auto-Updates):** Optional Sparkle update checks are **disabled by default** and controlled transparently in **Preferences → General**. When enabled (or invoked manually via **Check for Updates…**), Caron fetches only the EdDSA-signed `appcast.xml` from GitHub Releases and sends zero system profile, analytics, or command data.
 - **No Command Logging:** Command buffers, working directories, and inserted text are never written to logs by default.
 - **User-Private IPC:** The local socket is created in `$TMPDIR` (user-private temporary directory) with `0600` permissions.
 
@@ -59,7 +61,7 @@ Caron is a lightweight macOS menu bar application written in Swift 6 that render
 | **iTerm2** | `com.googlecode.iterm2` | **Supported** | Exact Accessibility `AXBoundsForRange` + geometric fallback (never uses DSR) | Enabled | — |
 | **Ghostty** | `com.mitchellh.ghostty` | **Experimental** | Focused surface `AXFocusedUIElement` frame + typeahead-safe DSR (`\e[6n`) | Disabled (toggle in Preferences → Terminals) | Skips `AXBoundsForRange`/`AXVisibleCharacterRange` to avoid Ghostty Issue #9932 scrollback hangs; complex multi-line prompts may slightly offset |
 | **WezTerm** | `com.github.wez.wezterm` | **Experimental** | `wezterm cli list --format json` cached once per prompt (≤ 30 ms timeout) + in-memory typing delta + DSR fallback | Disabled (toggle in Preferences → Terminals) | `wezterm cli list` does not expose `(x, y)` pixel offsets of secondary split panes |
-| **VS Code (Integrated Terminal)** | `com.microsoft.VSCode` | **Experimental (opt-in)** | `AXManualAccessibility` + terminal-focus verification + viewport container frame + safe DSR | **Disabled by default** | Enabling turns on Electron's full Accessibility tree (`AXManualAccessibility`), which **may make VS Code slower** |
+| **VS Code (Integrated Terminal)** | `com.microsoft.VSCode` | **Experimental (opt-in)** | Live `.xterm-helper-textarea` caret inside `.xterm-screen` + dynamic `AXManualAccessibility` + 0-inset `.xterm-screen`/DSR fallback | **Disabled by default** | VS Code 1.151+ enables its own terminal suggest popup by default (`"terminal.integrated.suggest.enabled": false` recommended; Preferences detects and offers one-click copy). Dynamic AX releases when leaving the terminal. See [docs/vscode-support.md](docs/vscode-support.md). |
 
 ---
 
@@ -71,9 +73,42 @@ Caron is a lightweight macOS menu bar application written in Swift 6 that render
 
 ---
 
-## Building & Development Code Signing
+## Installation
 
-### Why a Fixed "Apple Development" Certificate Matters
+### Option 1: Homebrew Cask *(tap template in [`packaging/homebrew/`](packaging/homebrew/))*
+
+```bash
+brew tap ArturRSA19/caron
+brew install --cask caron
+caron install --shell zsh   # or: bash | fish
+```
+
+To uninstall completely:
+
+```bash
+caron uninstall
+brew uninstall --cask --zap caron
+```
+
+### Option 2: Installer Script (`install.sh`, SHA-256 Verified)
+
+Downloads the GitHub Release archive, strictly verifies its SHA-256 checksum, installs `/Applications/Caron.app`, and runs `caron install` (with config backup, snippet preview, and interactive confirmation):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ArturRSA19/caron/main/install.sh | bash
+```
+
+To uninstall everything (app, `~/.config/caron`, preferences, caches, and shell config blocks with backups):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ArturRSA19/caron/main/install.sh | bash -s -- --uninstall
+```
+
+> **First Launch Notice (Unnotarized Builds):** Releases built without an Apple **Developer ID Application** notarization ticket will trigger a macOS Gatekeeper warning on first open. After verifying the SHA-256 checksum, **Right-click** `/Applications/Caron.app` → **Open** (or allow it in **System Settings → Privacy & Security → Open Anyway**). You only need to do this once per release.
+
+### Option 3: Build & Sign Manually from Source
+
+#### Why a Fixed "Apple Development" Certificate Matters
 
 macOS ties **Accessibility permission** (`Privacy & Security → Accessibility`) to an app's code signature (CDHash / designated requirement). If you sign development builds with ad-hoc signing (`-`), the CDHash changes on every rebuild and macOS silently revokes Accessibility trust until you remove and re-add `Caron.app`.
 
@@ -112,7 +147,12 @@ Scripts/bundle-app.sh
 
 # Launch menu bar app
 open build/Caron.app
+
+# Build a distributable release archive + SHA-256 (+ optional Developer ID notarization & Sparkle appcast)
+Scripts/release.sh --version 0.4.0 --universal
 ```
+
+For Developer ID signing, `notarytool` notarization, and Sparkle EdDSA key setup, see [docs/distribution.md](docs/distribution.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -246,3 +286,4 @@ Contributions are welcome! Please:
 
 - Caron is licensed under the **MIT License** — see [LICENSE](LICENSE).
 - Completion specs (`Sources/SpecEngine/Resources/Specs/caron-specs.pack`) are compiled from [`withfig/autocomplete`](https://github.com/withfig/autocomplete) under the **MIT License** (Copyright (c) 2021 Hercules Labs Inc.) — see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+- Optional EdDSA-signed auto-updates use [`sparkle-project/Sparkle`](https://github.com/sparkle-project/Sparkle) under the **MIT License** — see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
