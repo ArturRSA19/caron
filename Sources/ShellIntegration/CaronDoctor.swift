@@ -79,6 +79,15 @@ public struct DoctorVSCodeReport: Codable, Sendable, Equatable {
     public let hasSuggestConflict: Bool
 }
 
+public struct DoctorUpdatesReport: Codable, Sendable, Equatable {
+    public let configured: Bool
+    public let automaticChecksEnabled: Bool
+    /// Only the HTTPS appcast feed URL (never exposes any public/private key or unrelated URLs).
+    public let feedURL: String?
+    /// ISO-8601 UTC timestamp of Sparkle's last check (`SULastCheckTime`), or nil if never checked.
+    public let lastCheckDate: String?
+}
+
 public struct DoctorReport: Codable, Sendable, Equatable {
     public let schemaVersion: Int
     public let macosVersion: String
@@ -97,6 +106,7 @@ public struct DoctorReport: Codable, Sendable, Equatable {
     public let shells: [DoctorShellReport]
     public let currentTerminal: DoctorTerminalReport
     public let vscode: DoctorVSCodeReport
+    public let updates: DoctorUpdatesReport
     public let checks: [DoctorCheckItem]
 
     public var hasFailures: Bool {
@@ -159,6 +169,7 @@ public struct DoctorOptions: Sendable {
     public let runningAppBundleURL: URL?
     public let runningAppVersion: String?
     public let runningAppAccessibilityTrusted: Bool?
+    public let lastUpdateCheckDate: Date?
     /// Optional CLI binary path to help locate the enclosing `Caron.app`.
     public let currentCLIPath: String?
     /// Optional DSR probe closure (only invoked by CLI when running in a TTY on a DSR-based experimental terminal).
@@ -172,6 +183,7 @@ public struct DoctorOptions: Sendable {
         runningAppBundleURL: URL? = nil,
         runningAppVersion: String? = nil,
         runningAppAccessibilityTrusted: Bool? = nil,
+        lastUpdateCheckDate: Date? = nil,
         currentCLIPath: String? = nil,
         probeDSR: (@Sendable () -> Bool?)? = nil
     ) {
@@ -182,6 +194,7 @@ public struct DoctorOptions: Sendable {
         self.runningAppBundleURL = runningAppBundleURL
         self.runningAppVersion = runningAppVersion
         self.runningAppAccessibilityTrusted = runningAppAccessibilityTrusted
+        self.lastUpdateCheckDate = lastUpdateCheckDate
         self.currentCLIPath = currentCLIPath
         self.probeDSR = probeDSR
     }
@@ -203,6 +216,7 @@ public enum CaronDoctor {
     private struct MinimalPreferences: Decodable {
         let isEnabled: Bool?
         let enabledTerminals: [String]?
+        let automaticallyChecksForUpdates: Bool?
     }
 
     public static func collect(options: DoctorOptions = DoctorOptions()) -> DoctorReport {
@@ -691,6 +705,36 @@ public enum CaronDoctor {
             ))
         }
 
+        // 9. Sparkle Auto-Updates status (never exposes public/private keys or unrelated URLs)
+        let bundlePlist = resolvedAppURL.flatMap { readBundleInfoPlist(appURL: $0) }
+        let updatesReport = inspectUpdatesStatus(
+            bundlePlist: bundlePlist,
+            automaticChecksEnabled: prefs?.automaticallyChecksForUpdates ?? false,
+            overrideLastCheckDate: options.lastUpdateCheckDate,
+            homeURL: home
+        )
+        let autoLabel = updatesReport.automaticChecksEnabled ? "on" : "off"
+        let lastCheckLabel = updatesReport.lastCheckDate ?? "never"
+        if updatesReport.configured {
+            let feedSuffix = updatesReport.feedURL.map { ", feed: \($0)" } ?? ""
+            checks.append(DoctorCheckItem(
+                id: "updates",
+                category: "Updates",
+                label: "Updates",
+                status: .pass,
+                detail: "Configured (automatic checks: \(autoLabel), last check: \(lastCheckLabel)\(feedSuffix))"
+            ))
+        } else {
+            checks.append(DoctorCheckItem(
+                id: "updates",
+                category: "Updates",
+                label: "Updates",
+                status: .warn,
+                detail: "Not configured (automatic checks: \(autoLabel), last check: \(lastCheckLabel))",
+                fixHint: "Official 1.0+ releases include a signed Sparkle update key. For local builds, set packaging/sparkle/public-ed-key.txt."
+            ))
+        }
+
         let osVer = ProcessInfo.processInfo.operatingSystemVersion
         let macosVer = "\(osVer.majorVersion).\(osVer.minorVersion).\(osVer.patchVersion)"
         #if arch(arm64)
@@ -719,6 +763,7 @@ public enum CaronDoctor {
             shells: shellReports,
             currentTerminal: terminalReport,
             vscode: vscodeReport,
+            updates: updatesReport,
             checks: checks
         )
     }
@@ -865,13 +910,76 @@ public enum CaronDoctor {
         return nil
     }
 
-    private static func readBundleShortVersion(appURL: URL) -> String? {
+    private static func readBundleInfoPlist(appURL: URL) -> [String: Any]? {
         let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
         guard let data = try? Data(contentsOf: plistURL),
               let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else {
             return nil
         }
-        return dict["CFBundleShortVersionString"] as? String
+        return dict
+    }
+
+    private static func readBundleShortVersion(appURL: URL) -> String? {
+        readBundleInfoPlist(appURL: appURL)?["CFBundleShortVersionString"] as? String
+    }
+
+    private static func inspectUpdatesStatus(
+        bundlePlist: [String: Any]?,
+        automaticChecksEnabled: Bool,
+        overrideLastCheckDate: Date?,
+        homeURL: URL
+    ) -> DoctorUpdatesReport {
+        // Only expose a valid HTTPS appcast URL — never any test/local URL or key string.
+        var feedURL: String? = nil
+        if let rawFeed = (bundlePlist?["SUFeedURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let parsed = URL(string: rawFeed),
+           parsed.scheme == "https"
+        {
+            feedURL = parsed.absoluteString
+        }
+
+        // Validate Ed25519 public key length (32 bytes) without ever storing or printing the key.
+        var hasValidKey = false
+        if let rawKey = (bundlePlist?["SUPublicEDKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let keyData = Data(base64Encoded: rawKey),
+           keyData.count == 32
+        {
+            hasValidKey = true
+        }
+
+        let configured = (feedURL != nil && hasValidKey)
+
+        // Read Sparkle's last check timestamp (`SULastCheckTime`) from override or user plist.
+        let lastDate: Date?
+        if let overrideLastCheckDate {
+            lastDate = overrideLastCheckDate
+        } else {
+            let defaultsPlist = homeURL.appendingPathComponent("Library/Preferences/dev.caron.app.plist")
+            if let data = try? Data(contentsOf: defaultsPlist),
+               let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+               let stored = dict["SULastCheckTime"] as? Date
+            {
+                lastDate = stored
+            } else {
+                lastDate = nil
+            }
+        }
+
+        let formattedDate: String?
+        if let lastDate {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            formattedDate = iso.string(from: lastDate)
+        } else {
+            formattedDate = nil
+        }
+
+        return DoctorUpdatesReport(
+            configured: configured,
+            automaticChecksEnabled: automaticChecksEnabled,
+            feedURL: feedURL,
+            lastCheckDate: formattedDate
+        )
     }
 }

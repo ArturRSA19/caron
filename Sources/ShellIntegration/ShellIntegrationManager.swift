@@ -171,6 +171,10 @@ public enum ShellIntegrationManager {
         "c11d5bdca897c5ec00ab31c8728ddef800c2d35b78bb5ad62891741eab2d3760",
         "cf47f9a2a9bd382e524edbf622f5c2daf2aa7b4265a151e0f34b05f3f08b6652",
         "2aebed95edebb9195e2054e85b622fc29095b331ecb25edfe3a3ee5922ce0b29",
+        // 0.5.0 shipped init.{zsh,bash,fish}
+        "530cad0e64e9c69fb12789094cb3e97edc4296f5f1f54b1850d19d1401fc9070",
+        "d66522ab559d2fea5e09b29787b8702c4f69b1b18221e783a1f5ee911cc432b0",
+        "858c0a35d4466c17104ad068ce42bb0c2428e3526229ce72a18d578d7ab5af6c",
     ]
 
     // MARK: - Resource & Path Resolution

@@ -282,7 +282,8 @@ private struct GeneralTabView: View {
                         let report = CaronDoctor.collect(options: DoctorOptions(
                             runningAppBundleURL: Bundle.main.bundleURL,
                             runningAppVersion: CaronBuildInfo.version,
-                            runningAppAccessibilityTrusted: CursorLocator.isAccessibilityTrusted()
+                            runningAppAccessibilityTrusted: CursorLocator.isAccessibilityTrusted(),
+                            lastUpdateCheckDate: UserDefaults.standard.object(forKey: "SULastCheckTime") as? Date
                         ))
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(report.formattedText(), forType: .string)

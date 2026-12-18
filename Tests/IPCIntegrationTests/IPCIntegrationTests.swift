@@ -863,6 +863,52 @@ struct IPCIntegrationTests {
         #expect(vscodeProbe.count == 1)
         #expect(reportVSCode.currentTerminal.usesDSR == true)
         #expect(reportVSCode.currentTerminal.dsrWorked == true)
+        #expect(reportVSCode.updates.configured == false)
+
+        // 3. Configured Sparkle updates in Info.plist + SULastCheckTime: reports configured, auto=on, lastCheckDate,
+        //    and NEVER leaks SUPublicEDKey in text or JSON!
+        let fakePubKey = Data(repeating: 0xAB, count: 32).base64EncodedString()
+        let feedURL = "https://github.com/ArturRSA19/caron/releases/latest/download/appcast.xml"
+        try """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+            <key>CFBundleShortVersionString</key><string>1.0.0</string>
+            <key>SUFeedURL</key><string>\(feedURL)</string>
+            <key>SUPublicEDKey</key><string>\(fakePubKey)</string>
+        </dict></plist>
+        """.write(to: fakeApp.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+        try """
+        {"isEnabled": true, "automaticallyChecksForUpdates": true, "enabledTerminals": ["com.apple.Terminal"]}
+        """.write(to: caronPrefsDir.appendingPathComponent("preferences.json"), atomically: true, encoding: .utf8)
+
+        let prefsDir = fakeHome.appendingPathComponent("Library/Preferences", isDirectory: true)
+        try fm.createDirectory(at: prefsDir, withIntermediateDirectories: true)
+        let lastCheck = Date(timeIntervalSince1970: 1_766_050_000)
+        let plistBytes = try PropertyListSerialization.data(
+            fromPropertyList: ["SULastCheckTime": lastCheck],
+            format: .xml,
+            options: 0
+        )
+        try plistBytes.write(to: prefsDir.appendingPathComponent("dev.caron.app.plist"))
+
+        let reportConfigured = CaronDoctor.collect(options: DoctorOptions(
+            homeURL: fakeHome,
+            environment: ["HOME": fakeHome.path, "SHELL": "/bin/zsh", "TERM_PROGRAM": "Apple_Terminal"],
+            socketPath: "/tmp/caron-absent-\(UUID().uuidString.prefix(8)).sock",
+            runningAppBundleURL: fakeApp
+        ))
+        #expect(reportConfigured.updates.configured == true)
+        #expect(reportConfigured.updates.automaticChecksEnabled == true)
+        #expect(reportConfigured.updates.feedURL == feedURL)
+        #expect(reportConfigured.updates.lastCheckDate != nil)
+
+        let configuredText = reportConfigured.formattedText()
+        let configuredJSON = try reportConfigured.formattedJSON()
+        #expect(configuredText.contains("[Updates]"))
+        #expect(configuredText.contains("Configured (automatic checks: on"))
+        #expect(!configuredText.contains(fakePubKey), "SUPublicEDKey must NEVER appear in caron doctor text!")
+        #expect(!configuredJSON.contains(fakePubKey), "SUPublicEDKey must NEVER appear in caron doctor JSON!")
     }
 
     @Test("Managed script sync never downgrades a newer installed script")
