@@ -56,7 +56,7 @@ public final class SpecPackReader: @unchecked Sendable {
             let manifestURL = dir.appendingPathComponent("manifest.json")
             let packURL = dir.appendingPathComponent("caron-specs.pack")
             if let mData = try? Data(contentsOf: manifestURL),
-               let decoded = try? JSONDecoder().decode(SpecManifest.self, from: mData)
+               let decoded = Self.decodeManifestFast(from: mData)
             {
                 loadedManifest = decoded
                 if FileManager.default.fileExists(atPath: packURL.path) {
@@ -137,16 +137,61 @@ public final class SpecPackReader: @unchecked Sendable {
             let compLen = tuple[1]
             guard offset >= 0, compLen > 0, offset + compLen <= packData.count else { continue }
 
-            let slice = packData.subdata(in: offset..<(offset + compLen))
-            guard let decompressed = try? (slice as NSData).decompressed(using: .zlib) as Data,
-                  let source = String(data: decompressed, encoding: .utf8)
-            else {
-                continue
+            let source: String? = autoreleasepool {
+                let slice = packData.subdata(in: offset..<(offset + compLen))
+                guard let decompressed = try? (slice as NSData).decompressed(using: .zlib) as Data else {
+                    return nil
+                }
+                return String(data: decompressed, encoding: .utf8)
             }
-            return (source, "\(candidate).js")
+            if let source {
+                return (source, "\(candidate).js")
+            }
         }
 
         return nil
+    }
+
+    private static func decodeManifestFast(from data: Data) -> SpecManifest? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let version = (root["version"] as? NSNumber)?.intValue ?? 1
+        let source = (root["source"] as? String) ?? ""
+        let license = (root["license"] as? String) ?? ""
+        let specCount = (root["specCount"] as? NSNumber)?.intValue ?? 0
+        let commandCount = (root["commandCount"] as? NSNumber)?.intValue ?? 0
+        let aliases = (root["aliases"] as? [String: String]) ?? [:]
+
+        var commands: [SpecCommandEntry] = []
+        if let rawCommands = root["commands"] as? [[String: Any]] {
+            commands.reserveCapacity(rawCommands.count)
+            for item in rawCommands {
+                guard let name = item["name"] as? String else { continue }
+                let desc = (item["description"] as? String) ?? ""
+                let al = (item["aliases"] as? [String]) ?? []
+                commands.append(SpecCommandEntry(name: name, description: desc, aliases: al))
+            }
+        }
+
+        var entries: [String: [Int]] = [:]
+        if let rawEntries = root["entries"] as? [String: [NSNumber]] {
+            entries.reserveCapacity(rawEntries.count)
+            for (k, nums) in rawEntries {
+                entries[k] = nums.map(\.intValue)
+            }
+        }
+
+        return SpecManifest(
+            version: version,
+            source: source,
+            license: license,
+            specCount: specCount,
+            commandCount: commandCount,
+            commands: commands,
+            aliases: aliases,
+            entries: entries
+        )
     }
 
     private func normalizeSpecID(_ raw: String) -> String {

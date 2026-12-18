@@ -39,6 +39,7 @@ public final class GeneratorRunner: @unchecked Sendable {
 
     private let lock = NSLock()
     private var cache: [CacheKey: CacheEntry] = [:]
+    private var executableCache: [String: String] = [:]
     private let defaultTimeoutSeconds: TimeInterval
     private let defaultTTLSeconds: TimeInterval
     private let searchPaths: [String]
@@ -97,12 +98,17 @@ public final class GeneratorRunner: @unchecked Sendable {
         }
         lock.unlock()
 
-        let result = executeProcess(
-            command: command,
-            args: args,
-            cwd: cwd,
-            timeoutSeconds: timeoutSeconds ?? defaultTimeoutSeconds
-        )
+        let result: CommandExecutionResult
+        if let fast = runInProcessFastPath(command: command, args: args, cwd: cwd) {
+            result = fast
+        } else {
+            result = executeProcess(
+                command: command,
+                args: args,
+                cwd: cwd,
+                timeoutSeconds: timeoutSeconds ?? defaultTimeoutSeconds
+            )
+        }
 
         lock.lock()
         if cache.count > 256 {
@@ -239,18 +245,70 @@ public final class GeneratorRunner: @unchecked Sendable {
         return CommandExecutionResult(stdout: stdout, stderr: stderr, status: process.terminationStatus)
     }
 
+    /// Zero-fork in-process fast path for trivial read-only file/cwd generators (`cat`, `pwd`)
+    /// frequently invoked by `npm`, `make`, `yarn`, `pnpm`, and `cargo` specs.
+    private func runInProcessFastPath(
+        command: String,
+        args: [String],
+        cwd: String
+    ) -> CommandExecutionResult? {
+        let base = URL(fileURLWithPath: command).lastPathComponent
+        if base == "pwd" && args.isEmpty {
+            return CommandExecutionResult(stdout: cwd + "\n", stderr: "", status: 0)
+        }
+        if base == "cat" && !args.isEmpty && args.allSatisfy({ !$0.hasPrefix("-") }) {
+            let cwdURL = URL(fileURLWithPath: cwd, isDirectory: true)
+            var out = Data()
+            var anyRead = false
+            for arg in args {
+                let fileURL = arg.hasPrefix("/")
+                    ? URL(fileURLWithPath: arg)
+                    : cwdURL.appendingPathComponent(arg)
+                if let data = try? Data(contentsOf: fileURL) {
+                    anyRead = true
+                    let remaining = Self.maxOutputBytes - out.count
+                    if remaining > 0 {
+                        out.append(data.prefix(remaining))
+                    }
+                }
+            }
+            if anyRead {
+                return CommandExecutionResult(
+                    stdout: String(data: out, encoding: .utf8) ?? "",
+                    stderr: "",
+                    status: 0
+                )
+            }
+            return CommandExecutionResult(stdout: "", stderr: "No such file or directory", status: 1)
+        }
+        return nil
+    }
+
     private func resolveExecutable(_ command: String) -> String? {
         if command.contains("/") {
             return FileManager.default.isExecutableFile(atPath: command) ? command : nil
         }
+        lock.lock()
+        if let cached = executableCache[command] {
+            lock.unlock()
+            return cached.isEmpty ? nil : cached
+        }
+        lock.unlock()
+
         let fm = FileManager.default
+        var found: String? = nil
         for dir in searchPaths {
             let candidate = (dir as NSString).appendingPathComponent(command)
             if fm.isExecutableFile(atPath: candidate) {
-                return candidate
+                found = candidate
+                break
             }
         }
-        return nil
+
+        lock.lock()
+        executableCache[command] = found ?? ""
+        lock.unlock()
+        return found
     }
 
     private func computeStateFingerprint(command: String, args: [String], cwd: String) -> String? {
@@ -360,11 +418,31 @@ public final class GeneratorRunner: @unchecked Sendable {
 
     private static func buildSearchPaths() -> [String] {
         var dirs: [String] = []
-        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
-            dirs.append(contentsOf: envPath.split(separator: ":").map(String.init))
+        let fm = FileManager.default
+
+        // Prefer real Developer toolchain binaries BEFORE `/usr/bin` xcrun shims (`make`, `git`, etc.)
+        // because macOS `/usr/bin/make` invokes `xcrun` lookup on every call (can add 10–5000ms!).
+        let directToolchainDirs = [
+            "/Applications/Xcode.app/Contents/Developer/usr/bin",
+            "/Library/Developer/CommandLineTools/usr/bin",
+        ]
+        for d in directToolchainDirs where fm.fileExists(atPath: d) {
+            dirs.append(d)
         }
-        let standard = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-        for d in standard where !dirs.contains(d) {
+
+        let standardPrefix = ["/opt/homebrew/bin", "/usr/local/bin"]
+        for d in standardPrefix where !dirs.contains(d) {
+            dirs.append(d)
+        }
+
+        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
+            for d in envPath.split(separator: ":").map(String.init) where !d.isEmpty && !dirs.contains(d) {
+                dirs.append(d)
+            }
+        }
+
+        let standardFallback = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        for d in standardFallback where !dirs.contains(d) {
             dirs.append(d)
         }
         return dirs

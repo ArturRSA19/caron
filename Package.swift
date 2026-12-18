@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .executable(name: "CaronApp", targets: ["CaronApp"]),
         .executable(name: "caron", targets: ["CaronCLI"]),
+        .executable(name: "caron-bench", targets: ["CaronBench"]),
         .library(name: "IPC", targets: ["IPC"]),
         .library(name: "Parser", targets: ["Parser"]),
         .library(name: "SpecEngine", targets: ["SpecEngine"]),
@@ -76,6 +77,13 @@ let package = Package(
                 "IPC",
                 "Parser",
                 "ShellIntegration",
+            ]
+        ),
+        .executableTarget(
+            name: "CaronBench",
+            dependencies: [
+                "Parser",
+                "SpecEngine",
             ]
         ),
 

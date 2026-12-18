@@ -34,7 +34,11 @@ public final class JSSpecRuntime: @unchecked Sendable {
     // Accessed exclusively on `queue`.
     private var context: JSContext?
     private var loadedSpecs: [String: JSValue] = [:]
+    private var specLRUOrder: [String] = []
+    private var evictionsSinceGC: Int = 0
     private var availableSpecNamesCache: Set<String>?
+    private static let maxLoadedSpecs = 24
+    private static let pinnedCoreSpecs: Set<String> = ["git", "npm", "cd", "ls"]
 
     public init(
         generatorRunner: GeneratorRunner = GeneratorRunner(),
@@ -77,66 +81,68 @@ public final class JSSpecRuntime: @unchecked Sendable {
         let specName = URL(fileURLWithPath: command).lastPathComponent
 
         return queue.sync {
-            guard let specValue = loadSpec(named: specName),
-                  let ctx = ensureContext()
-            else {
-                return SpecEvaluationOutput(suggestions: [], fileSystemQueries: [], specFound: false)
+            autoreleasepool {
+                guard let specValue = loadSpec(named: specName),
+                      let ctx = ensureContext()
+                else {
+                    return SpecEvaluationOutput(suggestions: [], fileSystemQueries: [], specFound: false)
+                }
+
+                // Bind current `cwd` for `__caronExecSync` callbacks during this evaluation.
+                ctx.setObject(cwd, forKeyedSubscript: "__caronActiveCwd" as NSString)
+                defer {
+                    ctx.setObject("", forKeyedSubscript: "__caronActiveCwd" as NSString)
+                }
+
+                guard let evalFn = ctx.objectForKeyedSubscript("__caronEvaluateSpec") else {
+                    return SpecEvaluationOutput(suggestions: [], fileSystemQueries: [], specFound: true)
+                }
+
+                var input: [String: Any] = [
+                    "tokensBeforeCursor": parsed.tokensBeforeCursor,
+                    "currentWord": parsed.currentWord,
+                    "hasDoubleDash": parsed.hasDoubleDashSeparator,
+                    "cwd": cwd,
+                ]
+                if let optVal = parsed.activeOptionValue {
+                    input["activeOptionName"] = optVal.option
+                    input["activeOptionValuePrefix"] = optVal.valuePrefix
+                }
+
+                guard let resultVal = evalFn.call(withArguments: [specValue, input]),
+                      !resultVal.isUndefined,
+                      !resultVal.isNull,
+                      let dict = resultVal.toDictionary() as? [String: Any]
+                else {
+                    return SpecEvaluationOutput(suggestions: [], fileSystemQueries: [], specFound: true)
+                }
+
+                var rawSuggestions = (dict["suggestions"] as? [[String: Any]]) ?? []
+                let rawFS = (dict["fileSystemQueries"] as? [[String: Any]]) ?? []
+                let isCommandArg = (dict["isCommandArg"] as? Bool) ?? false
+
+                // JavaScriptCore drains Promise.resolve microtasks when returning to Swift;
+                // collect any results produced by `async` custom generators or `generateSpec`.
+                if (dict["hasPendingAsync"] as? Bool) == true,
+                   let drainFn = ctx.objectForKeyedSubscript("__caronDrainAsyncResults"),
+                   let asyncVal = drainFn.call(withArguments: []),
+                   let asyncItems = asyncVal.toArray() as? [[String: Any]]
+                {
+                    rawSuggestions.append(contentsOf: asyncItems)
+                }
+
+                let suggestions = rawSuggestions.compactMap {
+                    Self.parseSuggestion($0, command: specName, cwd: cwd)
+                }
+                let fsQueries = rawFS.map { Self.parseFSQuery($0) }
+
+                return SpecEvaluationOutput(
+                    suggestions: suggestions,
+                    fileSystemQueries: fsQueries,
+                    specFound: true,
+                    isCommandArg: isCommandArg
+                )
             }
-
-            // Bind current `cwd` for `__caronExecSync` callbacks during this evaluation.
-            ctx.setObject(cwd, forKeyedSubscript: "__caronActiveCwd" as NSString)
-            defer {
-                ctx.setObject("", forKeyedSubscript: "__caronActiveCwd" as NSString)
-            }
-
-            guard let evalFn = ctx.objectForKeyedSubscript("__caronEvaluateSpec") else {
-                return SpecEvaluationOutput(suggestions: [], fileSystemQueries: [], specFound: true)
-            }
-
-            var input: [String: Any] = [
-                "tokensBeforeCursor": parsed.tokensBeforeCursor,
-                "currentWord": parsed.currentWord,
-                "hasDoubleDash": parsed.hasDoubleDashSeparator,
-                "cwd": cwd,
-            ]
-            if let optVal = parsed.activeOptionValue {
-                input["activeOptionName"] = optVal.option
-                input["activeOptionValuePrefix"] = optVal.valuePrefix
-            }
-
-            guard let resultVal = evalFn.call(withArguments: [specValue, input]),
-                  !resultVal.isUndefined,
-                  !resultVal.isNull,
-                  let dict = resultVal.toDictionary() as? [String: Any]
-            else {
-                return SpecEvaluationOutput(suggestions: [], fileSystemQueries: [], specFound: true)
-            }
-
-            var rawSuggestions = (dict["suggestions"] as? [[String: Any]]) ?? []
-            let rawFS = (dict["fileSystemQueries"] as? [[String: Any]]) ?? []
-            let isCommandArg = (dict["isCommandArg"] as? Bool) ?? false
-
-            // JavaScriptCore drains Promise.resolve microtasks when returning to Swift;
-            // collect any results produced by `async` custom generators or `generateSpec`.
-            if (dict["hasPendingAsync"] as? Bool) == true,
-               let drainFn = ctx.objectForKeyedSubscript("__caronDrainAsyncResults"),
-               let asyncVal = drainFn.call(withArguments: []),
-               let asyncItems = asyncVal.toArray() as? [[String: Any]]
-            {
-                rawSuggestions.append(contentsOf: asyncItems)
-            }
-
-            let suggestions = rawSuggestions.compactMap {
-                Self.parseSuggestion($0, command: specName, cwd: cwd)
-            }
-            let fsQueries = rawFS.map { Self.parseFSQuery($0) }
-
-            return SpecEvaluationOutput(
-                suggestions: suggestions,
-                fileSystemQueries: fsQueries,
-                specFound: true,
-                isCommandArg: isCommandArg
-            )
         }
     }
 
@@ -226,6 +232,7 @@ public final class JSSpecRuntime: @unchecked Sendable {
 
     private func loadSpec(named specName: String) -> JSValue? {
         if let cached = loadedSpecs[specName] {
+            touchLRU(specName)
             return cached
         }
         guard let ctx = ensureContext(),
@@ -250,12 +257,33 @@ public final class JSSpecRuntime: @unchecked Sendable {
             resolved = unwrapped
         }
 
-        // Bound JS cache so loading dozens of giant cloud specs never balloons memory.
-        if loadedSpecs.count > 128 {
-            loadedSpecs.removeAll(keepingCapacity: true)
-        }
+        // Bounded LRU cache keeps JSC heap & RSS bounded across long multi-tool sessions.
         loadedSpecs[specName] = resolved
+        touchLRU(specName)
+        evictIfNeeded(in: ctx)
         return resolved
+    }
+
+    private func touchLRU(_ specName: String) {
+        if let idx = specLRUOrder.firstIndex(of: specName) {
+            specLRUOrder.remove(at: idx)
+        }
+        specLRUOrder.append(specName)
+    }
+
+    private func evictIfNeeded(in ctx: JSContext) {
+        while loadedSpecs.count > Self.maxLoadedSpecs {
+            guard let victimIdx = specLRUOrder.firstIndex(where: { !Self.pinnedCoreSpecs.contains($0) }) else {
+                break
+            }
+            let victim = specLRUOrder.remove(at: victimIdx)
+            loadedSpecs.removeValue(forKey: victim)
+            evictionsSinceGC += 1
+        }
+        if evictionsSinceGC >= 6 {
+            evictionsSinceGC = 0
+            JSGarbageCollect(ctx.jsGlobalContextRef)
+        }
     }
 
     private static func parseSuggestion(_ dict: [String: Any], command: String, cwd: String) -> Suggestion? {
