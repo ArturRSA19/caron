@@ -29,6 +29,12 @@ public enum PreferencesTab: String, CaseIterable, Identifiable {
 /// Full macOS SwiftUI Preferences window with live theme color/geometry editor,
 /// real `OverlayView` preview, shortcuts, terminal toggles, and per-command controls.
 public struct PreferencesWindowView: View {
+    /// Smallest content size where every tab fits without clipping (Themes: 450 pt editor column +
+    /// 540 pt live preview, plus tab and window padding).
+    public static let minimumContentSize = CGSize(width: 1060, height: 600)
+    /// Size the window opens at when the screen has room for it.
+    public static let preferredContentSize = CGSize(width: 1120, height: 700)
+
     @Bindable var preferencesStore: PreferencesStore
     @Bindable var themeManager: ThemeManager
     let availableCommands: [SpecCommandEntry]
@@ -113,7 +119,7 @@ public struct PreferencesWindowView: View {
             .tag(PreferencesTab.commands)
         }
         .padding(16)
-        .frame(minWidth: 860, idealWidth: 920, minHeight: 580, idealHeight: 620)
+        .frame(minWidth: PreferencesWindowView.minimumContentSize.width, minHeight: PreferencesWindowView.minimumContentSize.height)
     }
 }
 
@@ -347,8 +353,14 @@ private struct AppearanceTabView: View {
         "SF Pro",
     ]
 
+    static let editorColumnWidth: CGFloat = 450
+    /// Room for the preview header (title + two toggles) and a 440 pt wide popup with its margins.
+    static let previewColumnMinWidth: CGFloat = 540
+
     var body: some View {
-        HSplitView {
+        // Fixed columns instead of a draggable HSplitView: the split view placed the divider so the
+        // preview column was narrower than its content, which then got clipped on the left.
+        HStack(alignment: .top, spacing: 0) {
             // Left column: Theme selection + color/typography/metric controls
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -362,7 +374,9 @@ private struct AppearanceTabView: View {
                 }
                 .padding(12)
             }
-            .frame(minWidth: 360, idealWidth: 400, maxWidth: 460)
+            .frame(width: Self.editorColumnWidth)
+
+            Divider()
 
             // Right column: Live interactive preview using the real OverlayView
             VStack(alignment: .leading, spacing: 10) {
@@ -421,7 +435,7 @@ private struct AppearanceTabView: View {
                 }
             }
             .padding(12)
-            .frame(minWidth: 440)
+            .frame(minWidth: Self.previewColumnMinWidth, maxWidth: .infinity)
         }
         .onAppear {
             initializePreviewSuggestions()
@@ -875,6 +889,11 @@ private struct TerminalPreviewBackdrop: View {
                 .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 8)
                 .padding(.leading, 18)
                 .scaleEffect(previewScale, anchor: .topLeading)
+                // scaleEffect is visual only: reserve the scaled size so wide themes never overflow.
+                .frame(
+                    width: (previewViewModel.theme.metrics.width + 18) * previewScale,
+                    alignment: .topLeading
+                )
 
                 Spacer()
             }

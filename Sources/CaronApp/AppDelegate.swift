@@ -283,14 +283,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
+        // Open at the preferred size, shrunk to the screen if needed but never below the size where
+        // the content fits (the window can still be moved or scrolled on very small screens).
+        let minSize = PreferencesWindowView.minimumContentSize
+        let preferred = PreferencesWindowView.preferredContentSize
+        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.size
+            ?? CGSize(width: preferred.width, height: preferred.height)
+        let width = max(minSize.width, min(preferred.width, visible.width - 40))
+        let height = max(minSize.height, min(preferred.height, visible.height - 60))
+
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Caron Preferences"
-        window.minSize = NSSize(width: 840, height: 560)
+        window.contentMinSize = NSSize(width: minSize.width, height: minSize.height)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view)
         window.center()
