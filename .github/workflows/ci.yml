@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test-bench:
+    name: macOS Build, Test & Benchmark
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install shell test dependencies (Bash 5, Fish, Starship, bash-preexec)
+        run: |
+          brew install bash fish starship bash-preexec
+
+      - name: Show toolchain & shell versions
+        run: |
+          swift --version
+          /bin/zsh --version
+          /opt/homebrew/bin/bash --version | head -n 1
+          /opt/homebrew/bin/fish --version
+
+      - name: Lint shell scripts & Homebrew cask template
+        run: |
+          bash -n install.sh Scripts/bundle-app.sh Scripts/release.sh
+          /bin/zsh -n Sources/ShellIntegration/Resources/Shell/zsh/init.zsh
+          /opt/homebrew/bin/bash -n Sources/ShellIntegration/Resources/Shell/bash/init.bash
+          /opt/homebrew/bin/fish -n Sources/ShellIntegration/Resources/Shell/fish/init.fish
+          ruby -c packaging/homebrew/Casks/caron.rb
+
+      - name: Build (Debug)
+        run: swift build --build-tests
+
+      - name: Run full test suite (unit, IPC, PTY & install.sh isolation)
+        run: swift test --skip-build
+
+      - name: Build & verify performance benchmarks (Release)
+        run: swift run -c release caron-bench --check

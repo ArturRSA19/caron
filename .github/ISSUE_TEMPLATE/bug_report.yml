@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a crash, positioning glitch, shell hook issue, or completion bug
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please include the sanitized output of `caron doctor` (or **Caron → Preferences → General → Copy Diagnostics**). It replaces your home path with `~` and never includes command history or buffers.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Terminal.app (zsh)
+        2. Type `git `
+        3. Press Tab
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`caron doctor` output"
+      description: Run `caron doctor` in the affected terminal (or click Copy Diagnostics in Preferences → General).
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context (optional)
+      description: Screenshots, screen layout (Retina / external display), shell plugins (starship, oh-my-zsh, fzf, etc.).

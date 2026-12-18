@@ -1,0 +1,41 @@
+name: Terminal or Shell Support Request
+description: Request support (or report compatibility details) for another terminal emulator or shell
+labels: ["enhancement", "compatibility"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Request type
+      options:
+        - Terminal emulator
+        - Shell
+    validations:
+      required: true
+
+  - type: input
+    id: product
+    attributes:
+      label: Terminal or Shell name & version
+      placeholder: "e.g. Alacritty 0.14, Kitty 0.36, Nushell 0.100"
+    validations:
+      required: true
+
+  - type: input
+    id: bundle_id
+    attributes:
+      label: macOS Bundle Identifier / `TERM_PROGRAM` (for terminals)
+      placeholder: "e.g. org.alacritty / TERM_PROGRAM=alacritty"
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Positioning / Integration Notes
+      description: Does the terminal expose Accessibility text-range bounds (`AXBoundsForRange`), a CLI (like `wezterm cli`), or support ANSI DSR (`\e[6n`)? For shells, what line-editor hooks exist?
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`caron doctor` output (optional)"
+      render: text

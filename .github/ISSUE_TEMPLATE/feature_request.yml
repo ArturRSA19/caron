@@ -1,0 +1,27 @@
+name: Feature Request
+description: Suggest an improvement, theme option, spec capability, or UX enhancement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow would this improve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you'd like Caron to behave.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Local-first check
+      options:
+        - label: This feature can work 100% locally without telemetry or outbound network calls
+          required: false
