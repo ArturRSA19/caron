@@ -6,15 +6,22 @@ set -euo pipefail
 # Builds Caron.app in Release mode (with Sparkle.framework embedded), signs it
 # with "Developer ID Application" if available (falling back to "Apple Development"
 # with a clear Gatekeeper notice), optionally notarizes & staples via xcrun notarytool,
-# produces Caron-<version>.zip + Caron-<version>.zip.sha256, and optionally signs a
-# Sparkle EdDSA appcast.
+# produces Caron-<version>.zip + Caron-<version>.zip.sha256, and generates a signed
+# Sparkle EdDSA `appcast.xml` via Sparkle's official `generate_appcast`.
 #
-# Credentials are NEVER read from the repository — only from Keychain profiles or
-# environment variables at release time.
+# Fail-closed safety:
+#   By default, this script FAILS if no valid Sparkle EdDSA public key is present in
+#   `packaging/sparkle/public-ed-key.txt` (or `CARON_SPARKLE_PUBLIC_KEY`), or if
+#   `generate_appcast` cannot sign the release archive with the matching private key.
+#   Pass `--allow-unsigned-updates` explicitly ONLY for non-production test builds.
+#
+# Credentials and private keys are NEVER read from the repository — only from macOS
+# Keychain profiles or external environment variables at release time.
 #
 # Usage:
-#   Scripts/release.sh [--version 0.4.0] [--build-number 4] [--universal]
-#                      [--skip-notarize] [--allow-adhoc] [--out-dir dist]
+#   Scripts/release.sh [--version 1.0.0] [--build-number 100] [--universal]
+#                      [--skip-notarize] [--allow-adhoc] [--allow-unsigned-updates]
+#                      [--out-dir dist] [--archives-dir <dir>]
 #
 # Environment variables (all optional):
 #   CARON_SIGN_IDENTITY            Explicit codesign identity
@@ -22,11 +29,10 @@ set -euo pipefail
 #   APPLE_ID                       Apple ID for notarytool (alternative to CARON_NOTARY_PROFILE)
 #   APPLE_TEAM_ID                  10-character Apple Team ID (with APPLE_ID)
 #   APPLE_APP_SPECIFIC_PASSWORD    App-specific password (with APPLE_ID)
-#   CARON_SPARKLE_PUBLIC_KEY       Base64 Ed25519 public key for Info.plist SUPublicEDKey
-#   CARON_SPARKLE_FEED_URL         Override appcast URL (default: GitHub Releases latest/download/appcast.xml)
-#   CARON_SPARKLE_SIGN             Set to 1 to sign appcast via Sparkle's `sign_update` (uses Keychain or key file)
+#   CARON_SPARKLE_PUBLIC_KEY       Override base64 Ed25519 public key (default: packaging/sparkle/public-ed-key.txt)
+#   CARON_SPARKLE_FEED_URL         Override appcast URL embedded in Info.plist
 #   CARON_SPARKLE_PRIVATE_KEY_FILE Optional path to Ed25519 private key file outside this repo
-#   CARON_SPARKLE_ACCOUNT          Keychain account name for `sign_update` (default: "ed25519")
+#   CARON_SPARKLE_ACCOUNT          Keychain account name for `generate_appcast` (default: "ed25519")
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION=""
@@ -34,7 +40,9 @@ BUILD_NUMBER=""
 UNIVERSAL=0
 SKIP_NOTARIZE=0
 ALLOW_ADHOC=0
+ALLOW_UNSIGNED_UPDATES=0
 OUT_DIR="$ROOT_DIR/dist"
+ARCHIVES_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -43,9 +51,11 @@ while [[ $# -gt 0 ]]; do
     --universal) UNIVERSAL=1; shift ;;
     --skip-notarize) SKIP_NOTARIZE=1; shift ;;
     --allow-adhoc) ALLOW_ADHOC=1; shift ;;
+    --allow-unsigned-updates) ALLOW_UNSIGNED_UPDATES=1; shift ;;
     --out-dir) OUT_DIR="$2"; shift 2 ;;
+    --archives-dir) ARCHIVES_DIR="$2"; shift 2 ;;
     -h|--help)
-      sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -57,13 +67,39 @@ done
 
 # Default version/build from source constants for reproducibility.
 if [[ -z "$VERSION" ]]; then
-  VERSION="$(sed -nE 's/.*appVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$ROOT_DIR/Sources/CaronApp/AppCoordinator.swift" | head -n 1)"
+  VERSION="$(sed -nE 's/.*let[[:space:]]+version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$ROOT_DIR/Sources/ShellIntegration/CaronDoctor.swift" | head -n 1)"
 fi
 if [[ -z "$BUILD_NUMBER" ]]; then
   BUILD_NUMBER="$(sed -nE 's/^APP_BUILD="([0-9]+)"/\1/p' "$ROOT_DIR/Scripts/bundle-app.sh" | head -n 1)"
 fi
-VERSION="${VERSION:-0.4.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-4}"
+VERSION="${VERSION:-1.0.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-100}"
+
+# 0. Fail-closed Sparkle EdDSA public key pre-flight check (before spending time building!)
+SPARKLE_PUBKEY_FILE="$ROOT_DIR/packaging/sparkle/public-ed-key.txt"
+SPARKLE_PUBLIC_KEY="${CARON_SPARKLE_PUBLIC_KEY:-}"
+SPARKLE_KEY_SOURCE="env (CARON_SPARKLE_PUBLIC_KEY)"
+if [[ -z "$SPARKLE_PUBLIC_KEY" && -f "$SPARKLE_PUBKEY_FILE" ]]; then
+  SPARKLE_PUBLIC_KEY="$(grep -vE '^[[:space:]]*(#|$)' "$SPARKLE_PUBKEY_FILE" | head -n 1 | tr -d '[:space:]' || true)"
+  SPARKLE_KEY_SOURCE="packaging/sparkle/public-ed-key.txt"
+fi
+
+if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then
+  PUB_BYTES="$(printf '%s' "$SPARKLE_PUBLIC_KEY" | base64 -d 2>/dev/null | wc -c | tr -d ' ')" || PUB_BYTES=0
+  if [[ "$PUB_BYTES" != "32" ]]; then
+    echo "ERROR: Sparkle public key from $SPARKLE_KEY_SOURCE is invalid (expected 32 decoded bytes, got $PUB_BYTES)." >&2
+    exit 1
+  fi
+elif [[ "$ALLOW_UNSIGNED_UPDATES" -eq 0 ]]; then
+  echo "ERROR: No Sparkle EdDSA public key found in packaging/sparkle/public-ed-key.txt (or CARON_SPARKLE_PUBLIC_KEY)." >&2
+  echo "Refusing to build a release without signed auto-updates." >&2
+  echo "" >&2
+  echo "Fix:" >&2
+  echo "  1. Run 'Scripts/sparkle-setup-keys.sh' once to generate your EdDSA key pair and save" >&2
+  echo "     the public key to packaging/sparkle/public-ed-key.txt, OR" >&2
+  echo "  2. Pass '--allow-unsigned-updates' explicitly for a non-production test build." >&2
+  exit 3
+fi
 
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/caron-release.XXXXXX")"
 cleanup() {
@@ -114,17 +150,17 @@ echo "==> Caron Release Build v${VERSION} (build ${BUILD_NUMBER})"
 echo "    Output directory : $OUT_DIR"
 echo "    Universal binary : $([[ "$UNIVERSAL" -eq 1 ]] && echo "yes (arm64 + x86_64)" || echo "no (host arch)")"
 echo "    Signing mode     : $SIGN_MODE (${SIGN_IDENTITY:-ad-hoc})"
-if [[ -n "${CARON_SPARKLE_PUBLIC_KEY:-}" ]]; then
-  echo "    Sparkle EdDSA key: configured via CARON_SPARKLE_PUBLIC_KEY"
+if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then
+  echo "    Sparkle EdDSA key: configured via $SPARKLE_KEY_SOURCE"
 else
-  echo "    Sparkle EdDSA key: NOT SET (auto-updates inactive in this build)"
+  echo "    Sparkle EdDSA key: DISABLED (--allow-unsigned-updates was explicitly passed)"
 fi
 
 if [[ "$SIGN_MODE" != "developer-id" ]]; then
   echo ""
   echo "NOTE: Building without a 'Developer ID Application' certificate."
-  echo "      macOS Gatekeeper will block direct double-click on OTHER Macs until the user"
-  echo "      Right-clicks Caron.app -> Open (or System Settings -> Privacy & Security -> Open Anyway)."
+  echo "      macOS Gatekeeper will require first-time users on OTHER Macs to open"
+  echo "      System Settings -> Privacy & Security -> Open Anyway (once per install)."
   echo ""
 fi
 
@@ -134,9 +170,11 @@ BUNDLE_ARGS=(--release --version "$VERSION" --build-number "$BUILD_NUMBER" --out
 [[ "$ALLOW_ADHOC" -eq 1 ]] && BUNDLE_ARGS+=(--allow-adhoc)
 
 if [[ -n "$SIGN_IDENTITY" ]]; then
-  CARON_SIGN_IDENTITY="$SIGN_IDENTITY" "$ROOT_DIR/Scripts/bundle-app.sh" "${BUNDLE_ARGS[@]}"
+  CARON_SIGN_IDENTITY="$SIGN_IDENTITY" CARON_SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
+    "$ROOT_DIR/Scripts/bundle-app.sh" "${BUNDLE_ARGS[@]}"
 else
-  "$ROOT_DIR/Scripts/bundle-app.sh" "${BUNDLE_ARGS[@]}"
+  CARON_SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
+    "$ROOT_DIR/Scripts/bundle-app.sh" "${BUNDLE_ARGS[@]}"
 fi
 
 APP_BUNDLE="$STAGE_DIR/Caron.app"
@@ -169,7 +207,6 @@ if [[ "$SIGN_MODE" == "developer-id" && "$SKIP_NOTARIZE" -eq 0 ]]; then
     echo "==> Stapling notarization ticket to Caron.app..."
     xcrun stapler staple "$APP_BUNDLE"
     xcrun stapler validate "$APP_BUNDLE"
-    # Re-zip the stapled app so offline Gatekeeper checks pass without hitting Apple's servers.
     rm -f "$ZIP_PATH"
     ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
     NOTARIZED="yes"
@@ -190,59 +227,68 @@ echo "==> Generating SHA-256 checksum..."
 SHA256_VALUE="$(awk '{print $1}' "$SHA_PATH")"
 ZIP_BYTES="$(stat -f %z "$ZIP_PATH")"
 
-# 6. Sparkle Appcast (signed if requested & private key available; otherwise template)
-PUB_DATE="$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")"
-DOWNLOAD_URL="https://github.com/ArturRSA19/caron/releases/download/v${VERSION}/${ZIP_NAME}"
+# 6. Generate EdDSA-signed Sparkle appcast.xml via official `generate_appcast`
+DOWNLOAD_URL_PREFIX="https://github.com/ArturRSA19/caron/releases/download/v${VERSION}/"
 RELEASE_NOTES_URL="https://github.com/ArturRSA19/caron/releases/tag/v${VERSION}"
-SIGN_UPDATE_BIN="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin/sign_update"
+GENERATE_APPCAST_BIN="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin/generate_appcast"
+APPCAST_OUT="$OUT_DIR/appcast.xml"
+APPCAST_STATUS="skipped (--allow-unsigned-updates)"
 
-write_appcast() {
-  local target_file="$1"
-  local ed_sig="$2"
-  cat > "$target_file" <<EOF
-<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
-  <channel>
-    <title>Caron Releases</title>
-    <link>https://github.com/ArturRSA19/caron/releases</link>
-    <description>Signed release feed for Caron — native local-only terminal autocomplete for macOS.</description>
-    <language>en</language>
-    <item>
-      <title>Caron ${VERSION}</title>
-      <pubDate>${PUB_DATE}</pubDate>
-      <sparkle:version>${BUILD_NUMBER}</sparkle:version>
-      <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <sparkle:releaseNotesLink>${RELEASE_NOTES_URL}</sparkle:releaseNotesLink>
-      <enclosure
-        url="${DOWNLOAD_URL}"
-        length="${ZIP_BYTES}"
-        type="application/octet-stream"
-        sparkle:edSignature="${ed_sig}" />
-    </item>
-  </channel>
-</rss>
-EOF
-}
-
-APPCAST_STATUS="template only"
-if [[ "${CARON_SPARKLE_SIGN:-0}" -eq 1 && -x "$SIGN_UPDATE_BIN" ]]; then
-  echo "==> Signing $ZIP_NAME with Sparkle EdDSA..."
-  if [[ -n "${CARON_SPARKLE_PRIVATE_KEY_FILE:-}" ]]; then
-    ED_SIG="$("$SIGN_UPDATE_BIN" --ed-key-file "$CARON_SPARKLE_PRIVATE_KEY_FILE" -p "$ZIP_PATH")"
-  else
-    ED_SIG="$("$SIGN_UPDATE_BIN" --account "${CARON_SPARKLE_ACCOUNT:-ed25519}" -p "$ZIP_PATH")"
+if [[ "$ALLOW_UNSIGNED_UPDATES" -eq 0 ]]; then
+  if [[ ! -x "$GENERATE_APPCAST_BIN" ]]; then
+    echo "ERROR: Sparkle generate_appcast not found at $GENERATE_APPCAST_BIN" >&2
+    exit 4
   fi
-  write_appcast "$OUT_DIR/appcast.xml" "$ED_SIG"
-  APPCAST_STATUS="signed ($OUT_DIR/appcast.xml)"
+
+  # Stage archives into a clean local directory so generate_appcast signs this release cleanly.
+  if [[ -z "$ARCHIVES_DIR" ]]; then
+    ARCHIVES_DIR="$STAGE_DIR/appcast-archives"
+  fi
+  mkdir -p "$ARCHIVES_DIR"
+  cp -f "$ZIP_PATH" "$ARCHIVES_DIR/$ZIP_NAME"
+
+  APPCAST_KEY_ARGS=()
+  if [[ -n "${CARON_SPARKLE_PRIVATE_KEY_FILE:-}" ]]; then
+    if [[ ! -r "$CARON_SPARKLE_PRIVATE_KEY_FILE" ]]; then
+      echo "ERROR: CARON_SPARKLE_PRIVATE_KEY_FILE is not readable: $CARON_SPARKLE_PRIVATE_KEY_FILE" >&2
+      exit 4
+    fi
+    APPCAST_KEY_ARGS=(--ed-key-file "$CARON_SPARKLE_PRIVATE_KEY_FILE")
+  else
+    APPCAST_KEY_ARGS=(--account "${CARON_SPARKLE_ACCOUNT:-ed25519}")
+  fi
+
+  echo "==> Generating EdDSA-signed appcast.xml via Sparkle generate_appcast..."
+  rm -f "$APPCAST_OUT"
+  if ! "$GENERATE_APPCAST_BIN" \
+    "${APPCAST_KEY_ARGS[@]}" \
+    --download-url-prefix "$DOWNLOAD_URL_PREFIX" \
+    --full-release-notes-url "$RELEASE_NOTES_URL" \
+    --link "https://github.com/ArturRSA19/caron" \
+    -o "$APPCAST_OUT" \
+    "$ARCHIVES_DIR"
+  then
+    echo "" >&2
+    echo "ERROR: Sparkle generate_appcast failed to sign $ZIP_NAME." >&2
+    echo "Ensure your EdDSA private key is present in macOS Keychain (run 'Scripts/sparkle-setup-keys.sh')" >&2
+    echo "or pass CARON_SPARKLE_PRIVATE_KEY_FILE=/path/to/private-key.txt." >&2
+    exit 4
+  fi
+
+  # Verify the resulting appcast actually contains a valid EdDSA signature for this archive.
+  if ! grep -q 'sparkle:edSignature="' "$APPCAST_OUT" || ! grep -q "$ZIP_NAME" "$APPCAST_OUT"; then
+    echo "ERROR: Generated $APPCAST_OUT is missing sparkle:edSignature or $ZIP_NAME." >&2
+    exit 4
+  fi
+  APPCAST_STATUS="signed ($APPCAST_OUT)"
 else
-  write_appcast "$OUT_DIR/appcast.xml.template" "REPLACE_WITH_SIGN_UPDATE_EDDSA_SIGNATURE"
-  APPCAST_STATUS="template ($OUT_DIR/appcast.xml.template)"
+  echo ""
+  echo "WARNING: Skipping Sparkle appcast signing (--allow-unsigned-updates). Do NOT publish this build." >&2
 fi
 
 echo ""
 echo "================================================================="
-echo "Caron v${VERSION} release artifacts ready"
+echo "Caron v${VERSION} (build ${BUILD_NUMBER}) release artifacts ready"
 echo "================================================================="
 echo "Archive       : $ZIP_PATH (${ZIP_BYTES} bytes)"
 echo "SHA-256 file  : $SHA_PATH"
@@ -251,11 +297,14 @@ echo "Signing       : $SIGN_MODE (${SIGN_IDENTITY:-ad-hoc})"
 echo "Notarization  : $NOTARIZED"
 echo "Appcast       : $APPCAST_STATUS"
 echo ""
-echo "Next manual steps (nothing was published automatically):"
-echo "  1. Update packaging/homebrew/Casks/caron.rb with:"
-echo "       version \"${VERSION}\""
-echo "       sha256 \"${SHA256_VALUE}\""
-echo "  2. If you have a Sparkle EdDSA key, sign the archive:"
-echo "       $SIGN_UPDATE_BIN \"$ZIP_PATH\""
-echo "     and upload appcast.xml alongside ${ZIP_NAME} and ${ZIP_NAME}.sha256."
+echo "Files to attach to GitHub Release v${VERSION} (nothing was published automatically):"
+echo "  - $ZIP_PATH"
+echo "  - $SHA_PATH"
+if [[ "$ALLOW_UNSIGNED_UPDATES" -eq 0 ]]; then
+  echo "  - $APPCAST_OUT"
+fi
+echo ""
+echo "Update packaging/homebrew/Casks/caron.rb (when publishing the tap):"
+echo "  version \"${VERSION}\""
+echo "  sha256 \"${SHA256_VALUE}\""
 echo "================================================================="

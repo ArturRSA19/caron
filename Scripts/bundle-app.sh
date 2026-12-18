@@ -12,7 +12,7 @@ set -euo pipefail
 # Environment variables:
 #   CARON_SIGN_IDENTITY       Explicit codesign identity (default: auto-detect first "Apple Development" cert)
 #   CARON_SIGN_TIMESTAMP      Set to 1 to pass --timestamp (auto-enabled for "Developer ID Application")
-#   CARON_SPARKLE_PUBLIC_KEY  Base64 Ed25519 public key written to Info.plist SUPublicEDKey (optional; never committed)
+#   CARON_SPARKLE_PUBLIC_KEY  Base64 Ed25519 public key override (default: reads packaging/sparkle/public-ed-key.txt)
 #   CARON_SPARKLE_FEED_URL    Sparkle appcast URL (default: GitHub Releases latest appcast.xml)
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,8 +21,8 @@ UNIVERSAL=0
 ALLOW_ADHOC=0
 SKIP_SIGN=0
 BUILD_DIR="$ROOT_DIR/build"
-APP_VERSION="0.5.0"
-APP_BUILD="5"
+APP_VERSION="1.0.0"
+APP_BUILD="100"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -47,7 +47,18 @@ FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
 SPARKLE_FEED_URL="${CARON_SPARKLE_FEED_URL:-https://github.com/ArturRSA19/caron/releases/latest/download/appcast.xml}"
+SPARKLE_PUBKEY_FILE="$ROOT_DIR/packaging/sparkle/public-ed-key.txt"
 SPARKLE_PUBLIC_KEY="${CARON_SPARKLE_PUBLIC_KEY:-}"
+if [[ -z "$SPARKLE_PUBLIC_KEY" && -f "$SPARKLE_PUBKEY_FILE" ]]; then
+  SPARKLE_PUBLIC_KEY="$(grep -vE '^[[:space:]]*(#|$)' "$SPARKLE_PUBKEY_FILE" | head -n 1 | tr -d '[:space:]' || true)"
+fi
+if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then
+  PUB_BYTES="$(printf '%s' "$SPARKLE_PUBLIC_KEY" | base64 -d 2>/dev/null | wc -c | tr -d ' ')" || PUB_BYTES=0
+  if [[ "$PUB_BYTES" != "32" ]]; then
+    echo "ERROR: Invalid Sparkle EdDSA public key (expected 32 decoded bytes, got $PUB_BYTES)." >&2
+    exit 1
+  fi
+fi
 
 echo "==> Building Caron v$APP_VERSION (build $APP_BUILD, config=$CONFIG, universal=$UNIVERSAL)..."
 cd "$ROOT_DIR"
