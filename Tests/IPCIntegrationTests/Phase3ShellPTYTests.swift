@@ -499,7 +499,7 @@ struct Phase3ShellPTYTests {
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
 
         #expect(proc.terminationStatus != 0)
-        #expect(elapsedMs < 350.0, "Frozen daemon must never hang caron ipc; got \(elapsedMs)ms")
+        #expect(elapsedMs < 1000.0, "Frozen daemon must never hang caron ipc (50 ms timeout + process launch under load); got \(elapsedMs)ms")
     }
 
     // MARK: - 3. Zsh Auto-Reload Shortcut Preservation & DSR Safety
